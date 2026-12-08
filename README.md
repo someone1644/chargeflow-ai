@@ -30,7 +30,7 @@ Public Electric Vehicle (EV) fast-charging infrastructure can experience signifi
 
 1. **Demand & Congestion Forecasting**
    - LightGBM regression model
-   - Multi-horizon prediction for 15, 30, 60, and 120 minutes
+   - Demand prediction 60 and 120 minutes ahead
    - Uses temporal, lag, rolling-demand, and station-level features
 
 2. **Explainable Multi-Factor Station Allocation**
@@ -231,7 +231,9 @@ $$\text{Price}_s = \text{BasePrice} + \Delta_{\text{congestion}} + \Delta_{\text
 
 ChargeFlow uses a LightGBM regression model to estimate future station demand across multiple time horizons:
 
-- **Forecast Horizons:** 15 min, 30 min, 60 min, 120 min
+- **Forecast Horizons:** 60 min and 120 min (the data is hourly)
+- **Cross-validation on the synthetic data:** MAE 0.30, RMSE 0.43, splitting by time
+- **Limitation:** live predictions estimate the history features from the station's current queue and load, so the cross-validation score does not measure live accuracy
 - **Engineered Feature Groups:**
   - Hour of day, Day of week, Weekend indicator
   - Station identifier encoding

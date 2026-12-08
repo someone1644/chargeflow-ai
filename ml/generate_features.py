@@ -49,8 +49,13 @@ def generate_features() -> pd.DataFrame:
     for window in [3, 6, 12]:
         hourly[f"rolling_demand_{window}h"] = (
             hourly.groupby("station_id")["demand"]
-            .transform(lambda x: x.rolling(window, min_periods=1).mean())
+            .transform(lambda x: x.shift(1).rolling(window, min_periods=1).mean())
+            .fillna(0)
         )
+
+    # Session averages must come from the previous row: this hour's are not known before its demand is
+    for col in ["avg_energy", "avg_power", "avg_duration", "avg_soc"]:
+        hourly[col] = hourly.groupby("station_id")[col].shift(1).fillna(0)
 
     # Lag features
     hourly["demand_lag_1h"] = hourly.groupby("station_id")["demand"].shift(1).fillna(0)
