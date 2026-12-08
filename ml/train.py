@@ -44,7 +44,8 @@ def train():
         from generate_features import generate_features
         generate_features()
 
-    df = pd.read_csv(features_path)
+    # TimeSeriesSplit splits by row order, so the rows must be in time order
+    df = pd.read_csv(features_path).sort_values(["date", "hour", "station_id"], kind="stable")
     print(f"Training data: {len(df)} rows")
 
     X = df[FEATURE_COLS].values

@@ -117,14 +117,14 @@ def predict_demand(
 
 def predict_multi_horizon(station: dict) -> dict:
     """
-    Predict demand at 15, 30, 60, 120 minute horizons.
+    Predict demand 60 and 120 minutes ahead. The model works on hourly data, so it has no shorter horizon.
     """
     now = datetime.now()
     base_hour = now.hour
     base_dow = now.weekday()
 
     horizons = {}
-    for offset_min, label in [(15, "15min"), (30, "30min"), (60, "60min"), (120, "120min")]:
+    for offset_min, label in [(60, "60min"), (120, "120min")]:
         future_hour = (base_hour + offset_min // 60) % 24
         # DOW might change at midnight
         future_dow = base_dow if future_hour >= base_hour else (base_dow + 1) % 7

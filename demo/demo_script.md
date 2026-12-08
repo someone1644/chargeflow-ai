@@ -62,9 +62,9 @@ Demonstrate how **ChargeFlow AI** prevents urban EV charging congestion and elec
 ### Step 3: Predictive ML Demand Forecasting
 - **Action:** Scroll down to the **Predicted Demand** chart and station prediction indicators.
 - **Narrative:**
-  > *"Our LightGBM regression model, trained on 8,000+ historical sessions with cyclic time encodings and rolling lag features, predicts sustained high congestion risk over 15, 30, 60, and 120-minute horizons. Rather than waiting for transformers to trip, the system flags future congestion before it worsens."*
+  > *"Our LightGBM regression model, trained on about 8,000 synthetic sessions with cyclic time encodings and rolling lag features, estimates congestion risk 60 and 120 minutes ahead. Rather than waiting for transformers to trip, the system flags future congestion before it worsens."*
 - **Visuals to highlight:**
-  - LightGBM model metrics (CV MAE: 0.27, RMSE: 0.42).
+  - LightGBM model metrics (CV MAE: 0.30, RMSE: 0.43 on synthetic data).
   - Congestion risk probability metric.
 
 ---
