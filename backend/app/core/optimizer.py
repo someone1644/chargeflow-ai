@@ -1,17 +1,45 @@
 """
 ChargeFlow AI — Grid-Aware Charging Scheduler (PuLP MILP)
 ==========================================================
-Uses Mixed Integer Linear Programming to optimally schedule
-charging power across stations while respecting grid constraints.
+For each station, decides which of its assigned EVs start charging now and
+at what power, without exceeding the station's grid headroom or its free chargers.
+
+Objective (per station):
+    minimise  sum_i defer_penalty_i * (1 - active_i)  -  sum_i power_i
+
+defer_penalty_i (>= 1000) is far larger than any single EV's power (<= 150 kW),
+so the solver first starts as many EVs as the grid and free chargers allow,
+then spends spare headroom on faster charging. Lower battery means a higher
+penalty, so the most urgent EVs are served first when capacity is short.
+EVs that cannot start now are queued at the station.
+
+The energy each EV needs is fixed, so its cost (energy * price) does not depend
+on the power chosen; cost is reported, not minimised.
 """
 
-import math
-from typing import Any
+from backend.app.core.pricing import WAIT_PER_QUEUE_POSITION_MIN
 
 try:
     import pulp
 except ImportError:
     pulp = None
+
+BATTERY_KWH = 60.0          # Assumed usable battery capacity for every EV
+MIN_POWER_KW = 10.0         # Smallest useful charging power for an active EV
+BASE_DEFER_PENALTY = 1000.0  # Must exceed the largest per-EV power so serving always wins
+
+
+def energy_needed_kwh(ev: dict) -> float:
+    return max(0.0, (ev["target_soc"] - ev["current_soc"]) / 100.0 * BATTERY_KWH)
+
+
+def per_charger_limit_kw(station: dict) -> float:
+    return station["max_power_kw"] / max(station["total_chargers"], 1)
+
+
+def _defer_penalty(ev: dict) -> float:
+    # Lower state of charge -> more urgent -> costlier to defer
+    return BASE_DEFER_PENALTY + (100 - ev["current_soc"])
 
 
 def schedule_charging(
@@ -20,196 +48,168 @@ def schedule_charging(
     allocations: list[dict],
 ) -> dict:
     """
-    Given EV assignments to stations, schedule charging power for each EV
-    to minimise total cost while respecting grid limits.
+    Given EV assignments to stations, decide which EVs charge now and at what power.
 
     Each allocation dict must have: ev_id, station_id
     Each ev dict must have: ev_id, current_soc, target_soc, max_charge_rate_kw
     Each station dict must have: station_id, grid_limit_kw, current_load_kw,
-                                  max_power_kw, total_chargers, price_per_kwh
+        max_power_kw, total_chargers, available_chargers, queue_length
 
-    Returns schedule with per-EV power, delays, and feasibility status.
+    Each returned schedule has a status: "charging", "queued" or "not_needed"
+    (already at or above target). Queued EVs get a queue position and delay.
     """
-    if pulp is None:
-        return _fallback_schedule(evs, stations, allocations)
-
-    # Build station lookup
     st_map = {s["station_id"]: s for s in stations}
     ev_map = {e["ev_id"]: e for e in evs}
 
-    # Group allocations by station
-    station_evs: dict[str, list[str]] = {}
-    for a in allocations:
-        sid = a["station_id"]
-        station_evs.setdefault(sid, []).append(a["ev_id"])
-
-    schedules = []
-    total_cost = 0.0
-    total_delay = 0.0
-    feasibility_issues = []
-
-    for sid, ev_ids in station_evs.items():
-        station = st_map.get(sid)
-        if not station:
-            continue
-
-        grid_limit = station["grid_limit_kw"]
-        base_load = station["current_load_kw"]
-        available_headroom = max(0, grid_limit - base_load)
-        price = station.get("price_per_kwh", 16.0)
-        n_chargers = station["total_chargers"]
-
-        # Create LP problem for this station
-        prob = pulp.LpProblem(f"ChargeSchedule_{sid}", pulp.LpMinimize)
-
-        # Decision variables: power for each EV (continuous)
-        power_vars = {}
-        active_vars = {}  # Binary: is EV active (not delayed)?
-
-        for ev_id in ev_ids:
-            ev = ev_map.get(ev_id)
-            if not ev:
-                continue
-            max_rate = ev["max_charge_rate_kw"]
-            power_vars[ev_id] = pulp.LpVariable(
-                f"power_{ev_id}", lowBound=0, upBound=max_rate, cat="Continuous"
-            )
-            active_vars[ev_id] = pulp.LpVariable(
-                f"active_{ev_id}", cat="Binary"
-            )
-
-        if not power_vars:
-            continue
-
-        # Objective: minimise weighted combination of:
-        #   - total charging cost (power * price)
-        #   - delay penalty (inactive EVs)
-        cost_weight = 1.0
-        delay_weight = 50.0  # Penalise delays heavily
-
-        prob += (
-            cost_weight * pulp.lpSum(power_vars[eid] * price for eid in power_vars) +
-            delay_weight * pulp.lpSum(1 - active_vars[eid] for eid in active_vars)
-        )
-
-        # Constraint 1: Total power at station <= grid headroom
-        prob += (
-            pulp.lpSum(power_vars[eid] for eid in power_vars) <= available_headroom,
-            f"grid_limit_{sid}"
-        )
-
-        # Constraint 2: Active EVs limited by charger count
-        prob += (
-            pulp.lpSum(active_vars[eid] for eid in active_vars) <= n_chargers,
-            f"charger_limit_{sid}"
-        )
-
-        # Constraint 3: Power linked to active status
-        for ev_id in power_vars:
-            ev = ev_map.get(ev_id)
-            max_rate = ev["max_charge_rate_kw"] if ev else 150
-            # If not active, power = 0
-            prob += power_vars[ev_id] <= max_rate * active_vars[ev_id], f"link_{ev_id}"
-            # Minimum useful charging power if active
-            prob += power_vars[ev_id] >= 10 * active_vars[ev_id], f"min_power_{ev_id}"
-
-        # Solve
-        try:
-            prob.solve(pulp.PULP_CBC_CMD(msg=0, timeLimit=5))
-        except Exception as e:
-            feasibility_issues.append(f"Solver error at {sid}: {str(e)}")
-            # Fallback for this station
-            for ev_id in ev_ids:
-                ev = ev_map.get(ev_id)
-                if not ev:
-                    continue
-                schedules.append(_fallback_ev_schedule(ev, station))
-            continue
-
-        if prob.status != pulp.constants.LpStatusOptimal:
-            feasibility_issues.append(
-                f"Station {sid}: No optimal solution found (status={pulp.LpStatus[prob.status]}). "
-                f"Grid headroom may be insufficient for all EVs."
-            )
-
-        # Extract results
-        for ev_id in power_vars:
-            ev = ev_map.get(ev_id)
-            if not ev:
-                continue
-            power = pulp.value(power_vars[ev_id]) or 0
-            is_active = pulp.value(active_vars[ev_id]) or 0
-            energy_needed = (ev["target_soc"] - ev["current_soc"]) / 100.0 * 60  # ~60 kWh battery
-            duration = (energy_needed / max(power, 1)) * 60 if power > 0 else 0
-            delay = 0 if is_active > 0.5 else 15  # 15 min delay if deferred
-
-            cost = power * price * (duration / 60)  # Rs
-
-            schedules.append({
-                "ev_id": ev_id,
-                "station_id": sid,
-                "charging_power_kw": round(power, 1),
-                "energy_needed_kwh": round(energy_needed, 1),
-                "charging_duration_min": round(duration, 1),
-                "delay_min": delay,
-                "is_active": is_active > 0.5,
-                "estimated_cost_rs": round(cost, 1),
-                "feasible": power > 0,
-            })
-            total_cost += cost
-            total_delay += delay
-
-    n = len(schedules) if schedules else 1
-    return {
-        "schedules": schedules,
-        "total_evs_scheduled": len(schedules),
-        "active_evs": sum(1 for s in schedules if s.get("is_active")),
-        "delayed_evs": sum(1 for s in schedules if not s.get("is_active")),
-        "avg_delay_min": round(total_delay / n, 1),
-        "total_cost_rs": round(total_cost, 1),
-        "feasibility_issues": feasibility_issues,
-    }
-
-
-def _fallback_schedule(evs, stations, allocations):
-    """Simple proportional scheduling when PuLP is not available."""
-    st_map = {s["station_id"]: s for s in stations}
-    ev_map = {e["ev_id"]: e for e in evs}
-    schedules = []
-
+    station_evs: dict[str, list[dict]] = {}
+    feasibility_issues: list[str] = []
     for a in allocations:
         ev = ev_map.get(a["ev_id"])
-        station = st_map.get(a["station_id"])
-        if ev and station:
-            schedules.append(_fallback_ev_schedule(ev, station))
+        if ev is None:
+            feasibility_issues.append(f"Unknown EV {a['ev_id']} in allocations")
+            continue
+        if a["station_id"] not in st_map:
+            feasibility_issues.append(f"Unknown station {a['station_id']} for {a['ev_id']}")
+            continue
+        station_evs.setdefault(a["station_id"], []).append(ev)
 
-    n = len(schedules) if schedules else 1
+    schedules: list[dict] = []
+    solver_used = "pulp" if pulp is not None else "greedy"
+    if pulp is None:
+        feasibility_issues.append("PuLP not available — using greedy fallback")
+
+    for sid, station_ev_list in station_evs.items():
+        station = st_map[sid]
+        needing = [ev for ev in station_ev_list if energy_needed_kwh(ev) > 0]
+        for ev in station_ev_list:
+            if energy_needed_kwh(ev) <= 0:
+                schedules.append(_entry(ev, station, power=0.0, status="not_needed"))
+
+        if not needing:
+            continue
+
+        decisions = None
+        if pulp is not None:
+            decisions, issue = _solve_station_milp(station, needing)
+            if issue:
+                feasibility_issues.append(issue)
+        if decisions is None:
+            decisions = _greedy_station(station, needing)
+
+        schedules.extend(_build_station_schedules(station, needing, decisions))
+
+    active = [s for s in schedules if s["status"] == "charging"]
+    queued = [s for s in schedules if s["status"] == "queued"]
+    n = len(schedules) or 1
     return {
         "schedules": schedules,
         "total_evs_scheduled": len(schedules),
-        "active_evs": len(schedules),
-        "delayed_evs": 0,
-        "avg_delay_min": 0,
-        "total_cost_rs": round(sum(s["estimated_cost_rs"] for s in schedules), 1),
-        "feasibility_issues": ["PuLP not available — using proportional fallback"],
+        "active_evs": len(active),
+        "delayed_evs": len(queued),
+        "avg_delay_min": round(sum(s["delay_min"] for s in schedules) / n, 1),
+        "total_cost_rs": round(sum(s["estimated_cost_rs"] for s in active), 1),
+        "feasibility_issues": feasibility_issues,
+        "solver": solver_used,
     }
 
 
-def _fallback_ev_schedule(ev: dict, station: dict) -> dict:
-    headroom = max(0, station["grid_limit_kw"] - station["current_load_kw"])
-    power = min(ev["max_charge_rate_kw"], headroom / max(1, station["total_chargers"]), 60)
-    power = max(power, 10)
-    energy = (ev["target_soc"] - ev["current_soc"]) / 100.0 * 60
-    duration = (energy / power) * 60 if power > 0 else 0
+def _caps(station: dict, evs: list[dict]) -> dict[str, float]:
+    per_charger = per_charger_limit_kw(station)
+    return {ev["ev_id"]: min(ev["max_charge_rate_kw"], per_charger) for ev in evs}
+
+
+def _solve_station_milp(station: dict, evs: list[dict]) -> tuple[dict | None, str | None]:
+    """Returns ({ev_id: power_kw}, issue). power 0 means queued."""
+    sid = station["station_id"]
+    headroom = max(0.0, station["grid_limit_kw"] - station["current_load_kw"])
+    free_chargers = max(0, station["available_chargers"])
+    caps = _caps(station, evs)
+
+    prob = pulp.LpProblem(f"ChargeSchedule_{sid}", pulp.LpMinimize)
+    power = {}
+    active = {}
+    for i, ev in enumerate(evs):
+        eid = ev["ev_id"]
+        power[eid] = pulp.LpVariable(f"power_{i}", lowBound=0, upBound=caps[eid])
+        active[eid] = pulp.LpVariable(f"active_{i}", cat="Binary")
+
+    prob += (
+        pulp.lpSum(_defer_penalty(ev) * (1 - active[ev["ev_id"]]) for ev in evs)
+        - pulp.lpSum(power.values())
+    )
+    prob += pulp.lpSum(power.values()) <= headroom, "grid_headroom"
+    prob += pulp.lpSum(active.values()) <= free_chargers, "free_chargers"
+    for i, ev in enumerate(evs):
+        eid = ev["ev_id"]
+        prob += power[eid] <= caps[eid] * active[eid], f"link_max_{i}"
+        prob += power[eid] >= MIN_POWER_KW * active[eid], f"link_min_{i}"
+
+    try:
+        prob.solve(pulp.PULP_CBC_CMD(msg=0, timeLimit=5))
+    except Exception as e:  # solver binary missing or crashed
+        return None, f"Solver error at {sid}: {e} — used greedy fallback"
+
+    if prob.status != pulp.constants.LpStatusOptimal:
+        return None, (
+            f"Station {sid}: solver status {pulp.LpStatus[prob.status]} — used greedy fallback"
+        )
+
+    decisions = {}
+    for ev in evs:
+        eid = ev["ev_id"]
+        is_active = (pulp.value(active[eid]) or 0) > 0.5
+        decisions[eid] = round(pulp.value(power[eid]) or 0.0, 1) if is_active else 0.0
+    return decisions, None
+
+
+def _greedy_station(station: dict, evs: list[dict]) -> dict[str, float]:
+    """Same rules as the MILP, solved greedily: most urgent first, full cap while headroom lasts."""
+    headroom = max(0.0, station["grid_limit_kw"] - station["current_load_kw"])
+    free = max(0, station["available_chargers"])
+    caps = _caps(station, evs)
+    decisions = {}
+    for ev in sorted(evs, key=_defer_penalty, reverse=True):
+        eid = ev["ev_id"]
+        p = min(caps[eid], headroom)
+        if free > 0 and p >= MIN_POWER_KW:
+            decisions[eid] = round(p, 1)
+            headroom -= p
+            free -= 1
+        else:
+            decisions[eid] = 0.0
+    return decisions
+
+
+def _build_station_schedules(station: dict, evs: list[dict], decisions: dict[str, float]) -> list[dict]:
+    out = []
+    queued = [ev for ev in evs if decisions[ev["ev_id"]] <= 0]
+    queued.sort(key=_defer_penalty, reverse=True)  # most urgent at the front of the queue
+    position = {ev["ev_id"]: station["queue_length"] + k for k, ev in enumerate(queued, start=1)}
+    for ev in evs:
+        p = decisions[ev["ev_id"]]
+        if p > 0:
+            out.append(_entry(ev, station, power=p, status="charging"))
+        else:
+            out.append(_entry(ev, station, power=0.0, status="queued",
+                              queue_position=position[ev["ev_id"]]))
+    return out
+
+
+def _entry(ev: dict, station: dict, power: float, status: str, queue_position: int | None = None) -> dict:
+    energy = energy_needed_kwh(ev)
     price = station.get("price_per_kwh", 16.0)
+    duration = energy / power * 60 if power > 0 else 0.0
+    delay = queue_position * WAIT_PER_QUEUE_POSITION_MIN if queue_position else 0
     return {
         "ev_id": ev["ev_id"],
         "station_id": station["station_id"],
+        "status": status,
+        "is_active": status == "charging",
         "charging_power_kw": round(power, 1),
         "energy_needed_kwh": round(energy, 1),
         "charging_duration_min": round(duration, 1),
-        "delay_min": 0,
-        "is_active": True,
-        "estimated_cost_rs": round(power * price * duration / 60, 1),
-        "feasible": True,
+        "queue_position": queue_position,
+        "delay_min": delay,
+        "estimated_cost_rs": round(energy * price, 1),
+        "feasible": status != "queued",
     }

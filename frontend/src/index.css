@@ -94,3 +94,8 @@ body {
   border-radius: 8px !important;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4) !important;
 }
+
+/* Dark map: invert the light OpenStreetMap tiles, keep hues roughly correct */
+.map-tiles-dark {
+  filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.4);
+}

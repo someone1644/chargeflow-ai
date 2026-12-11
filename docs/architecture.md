@@ -18,7 +18,7 @@ graph TD
     end
 
     subgraph Engines["Core Optimization & AI Services"]
-        M1["LightGBM Demand Forecaster (15-120m)"]
+        M1["LightGBM Demand Forecaster (60-120m)"]
         M2["Explainable 5-Factor Scoring Engine"]
         M3["PuLP MILP Grid-Constrained Scheduler"]
         M4["Dynamic Behavioral Incentive Pricing (₹/kWh)"]
@@ -52,7 +52,7 @@ sequenceDiagram
     Judge->>Dashboard: Click [Simulate Peak Demand]
     Dashboard->>API: POST /api/simulate/peak
     API->>Sim: Inject 12 EVs at Central Chennai (ST01)
-    Sim->>ML: Predict future congestion risk (15-120 min)
+    Sim->>ML: Predict future congestion risk (60-120 min)
     ML-->>Sim: Congestion risk = 95%
     Sim-->>API: High queue (8+ EVs), wait = 84 min, price = ₹23.5/kWh
     API-->>Dashboard: State updated (Alert banner & red pulse)

@@ -39,6 +39,12 @@ app.include_router(scheduling.router, prefix="/api", tags=["Scheduling"])
 app.include_router(simulation.router, prefix="/api", tags=["Simulation"])
 
 
+@app.on_event("startup")
+def _warm_state():
+    # Build the simulation state and load the model before the first request
+    stations.get_state()
+
+
 @app.get("/")
 def root():
     return {

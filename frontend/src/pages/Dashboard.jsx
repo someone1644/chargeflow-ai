@@ -7,16 +7,27 @@ import DemandChart from '../components/DemandChart';
 import GridLoadChart from '../components/GridLoadChart';
 import QueuePanel from '../components/QueuePanel';
 
-function KPICard({ icon: Icon, label, value, unit, color, glow }) {
+// Full class names written out: Tailwind only generates classes it can find literally in the source
+const KPI_COLORS = {
+  blue: { hover: 'hover:border-blue-500/40', glow: 'bg-blue-500/5', tile: 'bg-blue-500/15', icon: 'text-blue-400' },
+  green: { hover: 'hover:border-green-500/40', glow: 'bg-green-500/5', tile: 'bg-green-500/15', icon: 'text-green-400' },
+  yellow: { hover: 'hover:border-yellow-500/40', glow: 'bg-yellow-500/5', tile: 'bg-yellow-500/15', icon: 'text-yellow-400' },
+  cyan: { hover: 'hover:border-cyan-500/40', glow: 'bg-cyan-500/5', tile: 'bg-cyan-500/15', icon: 'text-cyan-400' },
+  red: { hover: 'hover:border-red-500/40', glow: 'bg-red-500/5', tile: 'bg-red-500/15', icon: 'text-red-400' },
+};
+
+function KPICard({ icon: Icon, label, value, unit, color, glow, hint }) {
+  const c = KPI_COLORS[color] || KPI_COLORS.blue;
   return (
     <div
-      className={`relative rounded-xl border border-[#2a3050] p-4 transition-all duration-300 hover:border-${color}-500/40 overflow-hidden`}
+      title={hint}
+      className={`relative rounded-xl border border-[#2a3050] p-4 transition-all duration-300 ${c.hover} overflow-hidden`}
       style={{ background: 'linear-gradient(135deg, #1a1f35 0%, #111827 100%)' }}
     >
-      {glow && <div className={`absolute inset-0 bg-${color}-500/5 rounded-xl`} />}
+      {glow && <div className={`absolute inset-0 ${c.glow} rounded-xl`} />}
       <div className="relative flex items-center gap-3">
-        <div className={`w-10 h-10 rounded-lg bg-${color}-500/15 flex items-center justify-center`}>
-          <Icon size={20} className={`text-${color}-400`} />
+        <div className={`w-10 h-10 rounded-lg ${c.tile} flex items-center justify-center`}>
+          <Icon size={20} className={c.icon} />
         </div>
         <div>
           <p className="text-xs text-gray-500 uppercase tracking-wider">{label}</p>
@@ -34,7 +45,7 @@ function ComparisonTable({ baseline, optimised }) {
   if (!baseline || !optimised) return null;
 
   const rows = [
-    { label: 'Avg Wait Time', bVal: `${baseline.avg_wait_min} min`, oVal: `${optimised.avg_wait_min} min`, better: optimised.avg_wait_min < baseline.avg_wait_min },
+    { label: 'Avg Wait (new EVs only)', bVal: `${baseline.avg_wait_min} min`, oVal: `${optimised.avg_wait_min} min`, better: optimised.avg_wait_min < baseline.avg_wait_min },
     { label: 'Avg Queue Length', bVal: baseline.avg_queue_length, oVal: optimised.avg_queue_length, better: optimised.avg_queue_length < baseline.avg_queue_length },
     { label: 'Peak Grid Utilisation', bVal: `${baseline.peak_grid_utilisation}%`, oVal: `${optimised.peak_grid_utilisation}%`, better: optimised.peak_grid_utilisation < baseline.peak_grid_utilisation },
     { label: 'Grid Overload Events', bVal: baseline.grid_overload_events, oVal: optimised.grid_overload_events, better: optimised.grid_overload_events < baseline.grid_overload_events },
@@ -46,6 +57,7 @@ function ComparisonTable({ baseline, optimised }) {
       <div className="px-5 py-4 border-b border-[#2a3050] flex items-center gap-2">
         <BarChart3 size={18} className="text-blue-400" />
         <h3 className="text-sm font-semibold text-white">Before vs After — Performance Comparison</h3>
+        <span className="text-xs text-gray-500 ml-2">for the {baseline.total_evs} EVs in the burst</span>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -119,7 +131,8 @@ export default function Dashboard({ data, metrics, onSimulate, simLoading, onRef
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 animate-fade-in">
         <KPICard icon={Activity} label="Active EVs" value={kpis.active_evs || 0} color="blue" />
         <KPICard icon={Zap} label="Charging" value={kpis.charging_evs || 0} color="green" />
-        <KPICard icon={Clock} label="Avg Wait" value={kpis.avg_wait_min || 0} unit="min" color="yellow" />
+        <KPICard icon={Clock} label="Avg Station Wait" value={kpis.avg_wait_min || 0} unit="min" color="yellow"
+          hint="Estimated wait for a driver arriving now, averaged over all stations. Includes queues that were already there." />
         <KPICard icon={Gauge} label="Grid Load" value={`${kpis.avg_grid_load_pct || 0}`} unit="%" color="cyan" glow={kpis.avg_grid_load_pct > 70} />
         <KPICard icon={AlertTriangle} label="Congested" value={kpis.congested_stations || 0} unit={`/ ${kpis.total_stations || 5}`} color="red" glow={kpis.congested_stations > 0} />
       </div>
@@ -165,9 +178,10 @@ export default function Dashboard({ data, metrics, onSimulate, simLoading, onRef
       </div>
 
       {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <GridLoadChart stations={stations} />
         <QueuePanel stations={stations} />
+        <DemandChart stations={stations} modelMetrics={metrics.model_metrics} />
       </div>
 
       {/* Before vs After Comparison */}

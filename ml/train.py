@@ -1,156 +1,152 @@
 """
 ChargeFlow AI — Model Training
 ================================
-Trains LightGBM (primary) or RandomForest (fallback) for demand forecasting.
-Saves model + metrics to ml/models/.
+Trains LightGBM (or sklearn GradientBoosting if LightGBM is missing) to predict
+sessions started per station per hour, and compares it with two simple
+baselines on the same time-ordered folds:
+
+- seasonal profile: mean demand for the same station, weekday and hour in the
+  training fold
+- lag 24h: demand at the same hour the day before
+
+Saves a model bundle (model + everything serving needs) and metrics to ml/models/.
 """
 
-import os
 import json
+import os
+import sys
+
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import TimeSeriesSplit
 from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.model_selection import TimeSeriesSplit
 
-# Try LightGBM first, fall back to sklearn
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from ml.feature_spec import FEATURE_COLS  # noqa: E402
+from ml.generate_features import DATA_DIR, generate_features, station_ids  # noqa: E402
+
 try:
     import lightgbm as lgb
     HAS_LGBM = True
 except ImportError:
     HAS_LGBM = False
-
-from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.ensemble import GradientBoostingRegressor  # noqa: E402
 
 SEED = 42
-DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+N_SPLITS = 3
 MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models")
+BUNDLE_VERSION = 2
 
-FEATURE_COLS = [
-    "hour", "day_of_week", "is_weekend", "station_num",
-    "avg_energy", "avg_power", "avg_duration",
-    "rolling_demand_3h", "rolling_demand_6h", "rolling_demand_12h",
-    "demand_lag_1h", "demand_lag_24h",
-    "is_morning_peak", "is_evening_peak",
-    "hour_sin", "hour_cos", "dow_sin", "dow_cos",
-]
+
+def _new_model():
+    if HAS_LGBM:
+        return lgb.LGBMRegressor(
+            n_estimators=200, max_depth=6, learning_rate=0.05, num_leaves=31,
+            min_child_samples=10, random_state=SEED, verbose=-1,
+        )
+    return GradientBoostingRegressor(n_estimators=200, max_depth=6, learning_rate=0.05, random_state=SEED)
+
+
+def _scores(y_true, y_pred) -> dict:
+    return {
+        "mae": float(mean_absolute_error(y_true, y_pred)),
+        "rmse": float(np.sqrt(mean_squared_error(y_true, y_pred))),
+    }
+
+
+def seasonal_profile(df: pd.DataFrame) -> pd.Series:
+    """Mean demand per (station_id, day_of_week, hour)."""
+    return df.groupby(["station_id", "day_of_week", "hour"])["demand"].mean()
+
+
+def _profile_predict(profile: pd.Series, train: pd.DataFrame, rows: pd.DataFrame) -> np.ndarray:
+    keys = pd.MultiIndex.from_frame(rows[["station_id", "day_of_week", "hour"]])
+    pred = profile.reindex(keys).to_numpy()
+    # Weekday/hour slots unseen in training fall back to the station-hour mean
+    fallback = train.groupby(["station_id", "hour"])["demand"].mean()
+    fb = fallback.reindex(pd.MultiIndex.from_frame(rows[["station_id", "hour"]])).to_numpy()
+    return np.where(np.isnan(pred), fb, pred)
 
 
 def train():
-    # Load features
-    features_path = os.path.join(DATA_DIR, "features.csv")
-    if not os.path.exists(features_path):
-        print("Features not found. Generating…")
-        from generate_features import generate_features
-        generate_features()
-
-    # TimeSeriesSplit splits by row order, so the rows must be in time order
-    df = pd.read_csv(features_path).sort_values(["date", "hour", "station_id"], kind="stable")
+    df = generate_features()
+    df = df.sort_values(["timestamp", "station_id"], kind="stable").reset_index(drop=True)
     print(f"Training data: {len(df)} rows")
 
-    X = df[FEATURE_COLS].values
-    y = df["demand"].values
+    # Split on whole hours so one hour's stations never straddle train and validation
+    hours = np.array(sorted(df["timestamp"].unique()))
+    fold_scores = {"model": [], "seasonal_profile": [], "lag_24h": []}
+    for train_h, val_h in TimeSeriesSplit(n_splits=N_SPLITS).split(hours):
+        tr = df[df["timestamp"].isin(hours[train_h])]
+        va = df[df["timestamp"].isin(hours[val_h])]
+        model = _new_model()
+        model.fit(tr[FEATURE_COLS].to_numpy(), tr["demand"].to_numpy())
+        y = va["demand"].to_numpy()
+        fold_scores["model"].append(_scores(y, model.predict(va[FEATURE_COLS].to_numpy())))
+        fold_scores["seasonal_profile"].append(_scores(y, _profile_predict(seasonal_profile(tr), tr, va)))
+        fold_scores["lag_24h"].append(_scores(y, va["demand_lag_24h"].to_numpy()))
 
-    # Time-series split for validation
-    tscv = TimeSeriesSplit(n_splits=3)
-    maes = []
-    rmses = []
-
-    for train_idx, val_idx in tscv.split(X):
-        X_tr, X_val = X[train_idx], X[val_idx]
-        y_tr, y_val = y[train_idx], y[val_idx]
-
-        if HAS_LGBM:
-            model = lgb.LGBMRegressor(
-                n_estimators=200,
-                max_depth=6,
-                learning_rate=0.05,
-                num_leaves=31,
-                min_child_samples=10,
-                random_state=SEED,
-                verbose=-1,
-            )
-        else:
-            model = GradientBoostingRegressor(
-                n_estimators=200,
-                max_depth=6,
-                learning_rate=0.05,
-                random_state=SEED,
-            )
-
-        model.fit(X_tr, y_tr)
-        preds = model.predict(X_val)
-        mae = mean_absolute_error(y_val, preds)
-        rmse = np.sqrt(mean_squared_error(y_val, preds))
-        maes.append(mae)
-        rmses.append(rmse)
-
-    # Train final model on all data
-    if HAS_LGBM:
-        final_model = lgb.LGBMRegressor(
-            n_estimators=200,
-            max_depth=6,
-            learning_rate=0.05,
-            num_leaves=31,
-            min_child_samples=10,
-            random_state=SEED,
-            verbose=-1,
-        )
-    else:
-        final_model = GradientBoostingRegressor(
-            n_estimators=200,
-            max_depth=6,
-            learning_rate=0.05,
-            random_state=SEED,
-        )
-
-    final_model.fit(X, y)
-
-    # Save model
-    os.makedirs(MODELS_DIR, exist_ok=True)
-    model_path = os.path.join(MODELS_DIR, "demand_model.pkl")
-    joblib.dump(final_model, model_path)
-
-    # Save metrics
-    avg_mae = np.mean(maes)
-    avg_rmse = np.mean(rmses)
-    metrics = {
-        "model_type": "LightGBM" if HAS_LGBM else "GradientBoosting",
-        "n_features": len(FEATURE_COLS),
-        "feature_names": FEATURE_COLS,
-        "cv_folds": 3,
-        "mae": round(float(avg_mae), 4),
-        "rmse": round(float(avg_rmse), 4),
-        "training_samples": len(X),
-        "mean_demand": round(float(y.mean()), 2),
-        "std_demand": round(float(y.std()), 2),
+    cv = {
+        name: {k: round(float(np.mean([f[k] for f in folds])), 4) for k in ("mae", "rmse")}
+        for name, folds in fold_scores.items()
     }
 
-    # Feature importances
-    if HAS_LGBM:
-        importances = final_model.feature_importances_
-    else:
-        importances = final_model.feature_importances_
+    final_model = _new_model()
+    final_model.fit(df[FEATURE_COLS].to_numpy(), df["demand"].to_numpy())
 
-    fi = sorted(zip(FEATURE_COLS, importances), key=lambda x: x[1], reverse=True)
-    metrics["feature_importances"] = {name: round(float(imp), 4) for name, imp in fi}
+    # Everything serving needs, so predict.py builds inputs exactly as training did
+    sessions = pd.read_csv(os.path.join(DATA_DIR, "charging_sessions.csv"))
+    profile = seasonal_profile(df)
+    bundle = {
+        "bundle_version": BUNDLE_VERSION,
+        "model": final_model,
+        "feature_cols": FEATURE_COLS,
+        "station_map": {sid: i for i, sid in enumerate(station_ids())},
+        # station -> {(day_of_week, hour): mean sessions started}
+        "profile": {
+            sid: {(int(d), int(h)): float(v) for (s, d, h), v in profile.items() if s == sid}
+            for sid in station_ids()
+        },
+        # Mean charging time per session, for expected concurrent sessions (Little's law)
+        "mean_session_hours": (sessions.groupby("station_id")["charging_duration_min"].mean() / 60).round(4).to_dict(),
+    }
 
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    model_path = os.path.join(MODELS_DIR, "demand_model.pkl")
+    joblib.dump(bundle, model_path)
+
+    importances = sorted(zip(FEATURE_COLS, final_model.feature_importances_), key=lambda x: x[1], reverse=True)
+    metrics = {
+        "model_type": "LightGBM" if HAS_LGBM else "GradientBoosting",
+        "target": "sessions started per station per hour",
+        "n_features": len(FEATURE_COLS),
+        "feature_names": FEATURE_COLS,
+        "cv_folds": N_SPLITS,
+        "mae": cv["model"]["mae"],
+        "rmse": cv["model"]["rmse"],
+        "baselines": {"seasonal_profile": cv["seasonal_profile"], "lag_24h": cv["lag_24h"]},
+        "beats_seasonal_baseline": cv["model"]["mae"] < cv["seasonal_profile"]["mae"],
+        "training_samples": int(len(df)),
+        "mean_demand": round(float(df["demand"].mean()), 2),
+        "std_demand": round(float(df["demand"].std()), 2),
+        "feature_importances": {name: round(float(imp), 4) for name, imp in importances},
+    }
     metrics_path = os.path.join(MODELS_DIR, "metrics.json")
     with open(metrics_path, "w") as f:
         json.dump(metrics, f, indent=2)
 
-    print(f"\n{'='*50}")
-    print(f"Model: {metrics['model_type']}")
-    print(f"MAE:   {avg_mae:.4f}")
-    print(f"RMSE:  {avg_rmse:.4f}")
-    print(f"Mean demand: {y.mean():.2f} ± {y.std():.2f}")
-    print(f"{'='*50}")
-    print(f"\nModel saved: {model_path}")
-    print(f"Metrics saved: {metrics_path}")
-    print("\nTop features:")
-    for name, imp in fi[:8]:
-        print(f"  {name}: {imp:.4f}")
-
+    print(f"\n{'=' * 56}")
+    print(f"{'Method':<22} {'CV MAE':>10} {'CV RMSE':>10}")
+    print(f"{metrics['model_type']:<22} {cv['model']['mae']:>10.4f} {cv['model']['rmse']:>10.4f}")
+    print(f"{'Seasonal profile':<22} {cv['seasonal_profile']['mae']:>10.4f} {cv['seasonal_profile']['rmse']:>10.4f}")
+    print(f"{'Lag 24h (naive)':<22} {cv['lag_24h']['mae']:>10.4f} {cv['lag_24h']['rmse']:>10.4f}")
+    print(f"{'=' * 56}")
+    print(f"Mean demand: {metrics['mean_demand']} +/- {metrics['std_demand']} sessions/hour")
+    print(f"\nModel bundle saved: {model_path}\nMetrics saved: {metrics_path}")
     return final_model, metrics
 
 
