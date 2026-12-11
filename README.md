@@ -228,19 +228,27 @@ $$\text{Price}_s = \text{BasePrice} + \Delta_{\text{congestion}} + \Delta_{\text
 
 ## 📈 Demand Forecasting
 
-ChargeFlow uses a LightGBM regression model to estimate future station demand across multiple time horizons:
+ChargeFlow uses a LightGBM regression model to predict how many charging sessions will **start** at each station in a given hour:
 
-- **Forecast Horizons:** 60 min and 120 min (the data is hourly)
-- **Cross-validation on the synthetic data:** MAE 0.30, RMSE 0.43, splitting by time
-- **Limitation:** live predictions estimate the history features from the station's current queue and load, so the cross-validation score does not measure live accuracy
-- **Engineered Feature Groups:**
-  - Hour of day, Day of week, Weekend indicator
-  - Station identifier encoding
-  - Rolling demand averages (3h, 6h, 12h)
-  - Demand lag features (1h, 24h)
-  - Historical energy and power statistics
-  - Morning/evening peak indicators
-  - Cyclical sine/cosine temporal encodings
+- **Forecast Horizons:** 60 min and 120 min (the data is hourly), measured from the simulation clock (08:00 normally, 17:30 in the peak scenarios), not the wall clock.
+- **Training data:** a complete station × hour grid; hours with no sessions count as 0, so every lag is a true time lag. The first 24 hours are dropped as warm-up.
+- **Engineered Feature Groups** (defined once in `ml/feature_spec.py` and shared by training and serving):
+  - Hour of day, day of week, weekend indicator, station identifier
+  - Trailing demand means (3h, 6h, 12h) and demand lags (1h, 24h)
+  - Morning/evening peak indicators and cyclical sine/cosine encodings
+- **From arrivals to congestion:** expected concurrent sessions = predicted arrivals × mean session length (Little's law); dividing by the station's chargers gives predicted utilisation, and congestion risk rises from 0 at 50% to 1 at 100%.
+
+**Cross-validation (3 time-ordered folds, synthetic data):**
+
+| Method | MAE | RMSE |
+|---|:---:|:---:|
+| LightGBM | 0.340 | 0.449 |
+| Seasonal profile (mean for station, weekday, hour) | 0.297 | 0.487 |
+| Same hour yesterday | 0.485 | 0.855 |
+
+LightGBM has the lowest squared error but not the lowest absolute error: on this synthetic data, demand depends almost only on station, hour and weekend, so a simple seasonal profile is hard to beat. `python ml/train.py` prints this comparison and saves it in `ml/models/metrics.json`.
+
+> **Limitation:** the simulation has no live feed of past arrivals, so at serving time the lag and trailing-mean inputs come from each station's typical demand for that weekday and hour. Live queues and charger occupancy are not model inputs; the station scorer weighs them separately. With this data, predicted utilisation never exceeds about 41% of a station's chargers at any hour of the week, so congestion risk is always 0 and the forecast-based price surcharge never applies.
 
 ---
 
@@ -312,10 +320,11 @@ chargeflow-ai/
 │
 ├── ml/
 │   ├── generate_features.py            # Feature engineering pipeline
-│   ├── train.py                        # LightGBM 3-fold time-series CV trainer
-│   ├── predict.py                      # Multi-horizon inference engine
+│   ├── feature_spec.py                 # Feature list + feature code shared by training and serving
+│   ├── train.py                        # LightGBM trainer with time-ordered CV and baselines
+│   ├── predict.py                      # Forecasts at the simulation clock (60 / 120 min)
 │   └── models/
-│       ├── demand_model.pkl            # Trained LightGBM model weights
+│       ├── demand_model.pkl            # Model bundle (not committed; created by train.py)
 │       └── metrics.json                # Model validation metrics
 │
 ├── simulation/
@@ -352,7 +361,8 @@ chargeflow-ai/
 │           └── api.js                  # Axios/Fetch REST API client
 │
 ├── tests/
-│   └── test_scheduler_and_benchmark.py # Scheduler, benchmark and scenario regression tests
+│   ├── test_scheduler_and_benchmark.py # Scheduler, benchmark and scenario regression tests
+│   └── test_ml.py                      # Feature, train/serve consistency and forecast tests
 │
 └── demo/
     └── demo_script.md                  # Step-by-step presentation script
@@ -394,10 +404,11 @@ source venv/bin/activate
 # Install dependencies
 pip install -r requirements.txt
 
-# (Optional) Regenerate synthetic data & retrain ML model
-python simulation/generate_data.py
-python ml/generate_features.py
+# Train the forecasting model (required once: the model file is not committed)
 python ml/train.py
+
+# (Optional) Regenerate the synthetic data first
+python simulation/generate_data.py
 
 # Launch FastAPI backend server
 python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -453,7 +464,7 @@ This runs the deterministic scenario through both the Uncoordinated Baseline and
 python -m unittest discover -s tests -v
 ```
 
-The tests need PuLP but not NumPy or LightGBM (the forecasting model is stubbed out).
+The scheduler and benchmark tests need only PuLP. The ML tests need NumPy, pandas and scikit-learn, and the forecast tests also need a trained model (`python ml/train.py`); they are skipped when those are missing.
 
 ---
 
