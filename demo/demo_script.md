@@ -83,10 +83,12 @@ Demonstrate how **ChargeFlow AI** prevents urban EV charging congestion and elec
 - **Action:** Scroll to the **Performance Comparison Table** at the bottom of the dashboard.
 - **Narrative:**
   > *"Here are the real, calculated benchmark results comparing the Uncoordinated Baseline (non-predictive allocation) vs. ChargeFlow AI:*
-  > - *Average Waiting Time:* Reduced from **97.5 min** to **0.0 min** (**-100%**)
-  > - *Peak Grid Utilisation:* Dropped from **235%** (overload) to **95.0%** (**-59.6%**)
-  > - *Grid Overload Events:* **0 incidents** vs **12 dangerous overloads** in baseline
-  > - *Station Load Imbalance:* Reduced from **207.3%** to **67.3%** (**-67.5%**)"*
+  > - *Average Waiting Time:* Reduced from **154 min** to **0 min**: all 12 EVs start charging instead of 11 queuing at ST01
+  > - *Peak Grid Utilisation:* From **107%** (ST01 over its limit) to **95%**
+  > - *Stations Over Grid Limit:* **0** vs **1** in the baseline
+  > - *Station Load Imbalance:* Reduced from **79.3%** to **24.2%**
+  > - *Trade-off:* drivers travel about **9 km** on average instead of under 1 km"*
+  - Figures are from `python simulation/benchmark.py` (no forecasts); the dashboard may differ slightly when the forecasting model is loaded.
 
 ---
 
@@ -117,7 +119,7 @@ Demonstrate how **ChargeFlow AI** prevents urban EV charging congestion and elec
 |---|---|---|
 | Reset | `POST /api/simulate/reset` | Balanced green state, 0 queue |
 | Peak Demand | `POST /api/simulate/peak` | ST01 red alert, 95% load, 84 min wait |
-| Optimization | `POST /api/simulate/optimize` | Load redistributed, 0 overloads, comparison table |
+| Optimization | `POST /api/simulate/optimize` | Load redistributed, no station over its grid limit, comparison table |
 | Driver Route | `POST /api/allocate` | Transparent 5-factor scoring & incentive discount |
 
 ---

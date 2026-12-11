@@ -170,14 +170,13 @@ For each assigned EV $i$, the optimiser determines:
 - $z_i \in \{0, 1\}$: Binary status ($1$ = active charging, $0$ = deferred/queued)
 
 #### Objective Function
-$$\min \left[ \sum_{i} P_i \cdot C_s + \lambda \sum_{i} (1 - z_i) \right]$$
+$$\min \left[ \sum_{i} \lambda_i (1 - z_i) - \sum_{i} P_i \right]$$
 
 where:
-- $C_s$ is the station charging price (₹/kWh)
-- $\lambda = 50$ is the penalty weight for deferring an EV
+- $\lambda_i = 1000 + (100 - \text{SOC}_i)$ is the penalty for deferring EV $i$
 - $z_i = 1$ indicates active charging; $z_i = 0$ indicates deferred charging
 
-*The objective balances charging power cost against the penalty of deferring EVs.*
+*Each deferral penalty is larger than any EV's maximum power, so the solver first starts as many EVs as the grid and free chargers allow, and only then spends spare headroom on faster charging. EVs with lower battery are costlier to defer, so they are served (and queued) first. The energy each EV needs is fixed, so its cost (energy × price) does not depend on the power chosen: cost is reported, not minimised.*
 
 #### Constraints
 
@@ -186,19 +185,19 @@ where:
    *Total charging power assigned to EVs must remain strictly within available grid headroom ($P_{\text{limit}} - P_{\text{load}}$).*
 
 2. **Charger Capacity Constraint:**
-   $$\sum_{i} z_i \le N_{\text{chargers}}$$
-   *The number of simultaneously active EVs cannot exceed available charger slots ($N_{\text{chargers}}$).*
+   $$\sum_{i} z_i \le N_{\text{free}}$$
+   *The number of EVs started cannot exceed the station's currently free chargers ($N_{\text{free}}$).*
 
 3. **EV Maximum Charging Rate:**
-   $$P_i \le P_{i, \text{max}} \cdot z_i$$
-   *An EV cannot receive more power than its onboard maximum charging rate ($P_{i, \text{max}}$).*
+   $$P_i \le \min\left(P_{i, \text{max}},\ P_{\text{charger}}\right) \cdot z_i$$
+   *An EV cannot receive more than its onboard maximum rate ($P_{i, \text{max}}$) or the per-charger limit ($P_{\text{charger}}$ = station max power / chargers).*
 
 4. **Minimum Active Charging Power:**
    $$P_i \ge 10 \cdot z_i$$
    *An EV marked as active must receive at least 10 kW.*
 
 #### Optimisation Output
-The scheduler returns per-EV charging power, active/deferred status, estimated duration, cost, and delay. Active EVs consume scheduled power, while deferred EVs contribute to the queue without consuming power.
+The scheduler returns per-EV charging power, status (`charging`, `queued` or `not_needed`), estimated duration, cost, queue position and delay. Active EVs consume scheduled power; queued EVs join the station queue without consuming power and wait 12 min per queue position. If PuLP or its solver is unavailable, a greedy fallback applies the same rules.
 
 > **PoC Note:** Target SOC is used to estimate energy requirement, duration, and cost. Deadline-aware energy fulfilment is not currently enforced as a hard MILP constraint and is planned as a future extension.
 
@@ -264,15 +263,22 @@ Metrics ◄── Station State Update ◄── Per-EV Power ◄── PuLP MIL
 
 ### Benchmark Results: Uncoordinated Baseline vs. ChargeFlow AI
 
-> **Benchmark Context:** Results are generated deterministically using a synthetic 12-EV peak-demand scenario. They demonstrate the behaviour of the PoC under controlled conditions and are not real-world performance measurements.
+> **Benchmark Context:** Results are generated deterministically using a synthetic 12-EV peak-demand scenario, without demand forecasts. They demonstrate the behaviour of the PoC under controlled conditions and are not real-world performance measurements.
 
-| Metric | Uncoordinated Baseline | ChargeFlow AI Optimisation | Impact Delta |
+Both strategies start from the same station snapshot, follow the same rules (an EV that starts takes a free charger and draws power; otherwise it joins the queue and waits 12 min per queue position), and are scored by the same function, `simulation/strategies.py: compute_metrics`.
+
+| Metric | Uncoordinated Baseline | ChargeFlow AI Optimisation | Change |
 |---|:---:|:---:|:---:|
-| **Average Waiting Time** | `97.5 min` | `0.0 min` | **-100.0%** ⚡ |
-| **Average Station Queue** | `14.5 EVs` | `5.4 EVs` | **-62.8%** 📉 |
-| **Peak Grid Utilisation** | `235.0%` *(Overload)* | `95.0%` *(Safe Headroom)* | **-59.6%** 🛡️ |
-| **Grid Overload Incidents** | `12 violations` | `0 violations` | **-100% (12 prevented)** |
-| **Station Load Imbalance** | `207.3%` | `67.3%` | **-67.5%** ⚖️ |
+| **EVs charging now / queued** | `1 / 11` | `12 / 0` | |
+| **Average Waiting Time** | `154.0 min` | `0.0 min` | **-100%** |
+| **Longest Wait** | `228 min` | `0 min` | |
+| **Average Travel Distance** | `0.61 km` | `9.0 km` | *+8.4 km (trade-off)* |
+| **Average Station Queue** | `5.2 EVs` | `3.0 EVs` | **-42.3%** |
+| **Peak Grid Utilisation** | `107.0%` *(Overload)* | `95.0%` | **-11.2%** |
+| **Stations Over Grid Limit** | `1` | `0` | **-1** |
+| **Station Load Imbalance** | `79.3%` | `24.2%` | **-69.5%** |
+
+The wait-time gain comes from sending EVs to stations with free chargers, which means driving further (about 9 km on average instead of under 1 km). In the grid-constraint scenario (`python simulation/benchmark.py grid_constraint`), ST01 is already over its derated limit before any EV arrives, so neither strategy can bring it back under: ChargeFlow avoids adding load there but still shows 1 station over the limit.
 
 ---
 
@@ -314,7 +320,8 @@ chargeflow-ai/
 │
 ├── simulation/
 │   ├── generate_data.py                # Deterministic synthetic data generator
-│   ├── simulator.py                    # State manager & baseline simulation engine
+│   ├── simulator.py                    # State manager & scenario setup
+│   ├── strategies.py                   # Baseline + ChargeFlow strategies and shared metrics
 │   ├── baseline.py                     # Standalone baseline benchmark
 │   ├── benchmark.py                    # Side-by-side comparative benchmark runner
 │   └── scenarios/
@@ -343,6 +350,9 @@ chargeflow-ai/
 │       │   └── DriverPortal.jsx        # Driver station finder & preset form
 │       └── services/
 │           └── api.js                  # Axios/Fetch REST API client
+│
+├── tests/
+│   └── test_scheduler_and_benchmark.py # Scheduler, benchmark and scenario regression tests
 │
 └── demo/
     └── demo_script.md                  # Step-by-step presentation script
@@ -431,10 +441,19 @@ npm run dev
 The comparative benchmark can be executed directly from the terminal without the frontend:
 
 ```bash
-python simulation/benchmark.py
+python simulation/benchmark.py                   # peak scenario
+python simulation/benchmark.py grid_constraint   # derated transformers
 ```
 
-This runs the deterministic peak-demand scenario through both the Uncoordinated Baseline and ChargeFlow AI, printing the comparison metrics and percentage improvements.
+This runs the deterministic scenario through both the Uncoordinated Baseline and ChargeFlow AI, scores both with the same metrics function, and prints the comparison.
+
+### Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The tests need PuLP but not NumPy or LightGBM (the forecasting model is stubbed out).
 
 ---
 
@@ -479,7 +498,7 @@ A complete presentation guide is available in [`demo/demo_script.md`](file:///c:
 1. **Normal State:** Review balanced initial baseline (green markers, low wait).
 2. **Simulate Peak:** Trigger 12-EV surge at ST01 (red alert, 84 min queue wait, ₹23.5/kWh price).
 3. **Demand Forecast:** Inspect LightGBM multi-horizon congestion prediction.
-4. **Run Optimisation:** Execute ChargeFlow AI (load redistributed, 0 overloads).
+4. **Run Optimisation:** Execute ChargeFlow AI (all 12 EVs start charging at stations with free chargers; no station over its grid limit).
 5. **Review Comparison:** Examine Before vs. After delta table.
 6. **Driver Portal:** Submit driver location to inspect transparent 5-factor scoring breakdown and incentive discounts.
 
