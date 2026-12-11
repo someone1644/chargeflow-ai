@@ -12,6 +12,10 @@ CONGESTION_SURCHARGE_MAX = 5.0   # Max ₹ surcharge at 100% utilisation
 UNDERUTIL_DISCOUNT_MAX = 4.0     # Max ₹ discount at 0% utilisation
 QUEUE_SURCHARGE_PER_EV = 0.5     # ₹ surcharge per EV in queue
 
+# Shared waiting-time model: every place in a station's queue adds this many minutes.
+# Pricing, the scheduler and both benchmark strategies all use it, so their waits compare.
+WAIT_PER_QUEUE_POSITION_MIN = 12
+
 
 def calculate_price(station: dict, predictions: dict | None = None) -> dict:
     """
@@ -52,7 +56,7 @@ def calculate_price(station: dict, predictions: dict | None = None) -> dict:
         wait_min = 0
     else:
         excess_queue = max(0, queue - available)
-        wait_min = excess_queue * 12  # ~12 min per queue position
+        wait_min = excess_queue * WAIT_PER_QUEUE_POSITION_MIN
 
     return {
         "station_id": station["station_id"],

@@ -3,7 +3,6 @@ Simulation API — POST /simulate/peak, POST /simulate/reset, POST /simulate/opt
                   GET /simulation/state, GET /metrics
 """
 
-import copy
 import os
 import sys
 
@@ -12,9 +11,8 @@ sys.path.insert(0, PROJECT_ROOT)
 
 from fastapi import APIRouter
 
-from backend.app.core.scoring import rank_stations
-from backend.app.core.optimizer import schedule_charging
 from backend.app.core.pricing import calculate_all_prices
+from simulation.strategies import compare, compute_metrics, run_chargeflow
 
 router = APIRouter()
 
@@ -82,135 +80,34 @@ def simulate_optimize():
 
     if not state.pending_evs:
         return {
-            "message": "No pending EVs to optimize. Run peak simulation first.",
+            "message": "No pending EVs to optimise. Run a peak or grid-constraint simulation first.",
             "optimised_metrics": None,
         }
 
-    # Step 1: Allocate each pending EV using scoring
-    allocations = []
-    all_rankings = []
-
-    # Work on a copy of stations to track cumulative changes
-    working_stations = copy.deepcopy(state.stations)
-
-    for ev in state.pending_evs:
-        rankings = rank_stations(working_stations, ev, state.predictions)
-        best = rankings[0]
-
-        allocations.append({
-            "ev_id": ev["ev_id"],
-            "station_id": best["station_id"],
-            "score": best["final_score"],
-            "scores": best["scores"],
-            "distance_km": best["distance_km"],
-        })
-
-        # Update working station state to reflect this allocation
-        for ws in working_stations:
-            if ws["station_id"] == best["station_id"]:
-                ws["queue_length"] += 1
-                ws["current_load_kw"] += min(ev["max_charge_rate_kw"], 60)
-                if ws["available_chargers"] > 0:
-                    ws["available_chargers"] -= 1
-                break
-
-        all_rankings.append({
-            "ev_id": ev["ev_id"],
-            "rankings": rankings,
-        })
-
-    # Step 2: Schedule charging with PuLP
-    schedule_result = schedule_charging(state.pending_evs, state.stations, allocations)
-
-    # Step 3: Validate solver status and apply PuLP-scheduled power values
-    feasibility_issues = schedule_result.get("feasibility_issues", [])
-    pulp_schedules = schedule_result.get("schedules", [])
-
-    # Aggregate PuLP results by station, distinguishing active vs deferred
-    station_active_power = {}   # station_id -> total kW from active EVs
-    station_active_count = {}   # station_id -> number of actively charging EVs
-    station_deferred_count = {} # station_id -> number of deferred/waiting EVs
-
-    for sched in pulp_schedules:
-        sid = sched["station_id"]
-        if sched.get("is_active", False):
-            station_active_power[sid] = station_active_power.get(sid, 0) + sched["charging_power_kw"]
-            station_active_count[sid] = station_active_count.get(sid, 0) + 1
-        else:
-            station_deferred_count[sid] = station_deferred_count.get(sid, 0) + 1
-
-    for s in state.stations:
-        sid = s["station_id"]
-        active_power = station_active_power.get(sid, 0)
-        active_count = station_active_count.get(sid, 0)
-        deferred_count = station_deferred_count.get(sid, 0)
-
-        # Apply PuLP-scheduled power directly (already grid-constrained by solver)
-        s["current_load_kw"] = round(s["current_load_kw"] + active_power, 1)
-        # Only deferred EVs join the queue; active EVs occupy chargers
-        s["queue_length"] += deferred_count
-        s["available_chargers"] = max(0, s["available_chargers"] - active_count)
-
-    # Step 4: Calculate optimised metrics
-    total_wait = 0
-    total_queue = 0
-    grid_overloads = 0
-
-    for s in state.stations:
-        excess_queue = max(0, s["queue_length"] - s["total_chargers"])
-        total_queue += s["queue_length"]
-        total_wait += excess_queue * 12  # ~12 min per queue position
-
-        if s["current_load_kw"] > s["grid_limit_kw"]:
-            grid_overloads += 1
-
+    # Allocate with scoring, schedule with the grid-aware MILP, apply the result.
+    # The baseline was scored by the same compute_metrics(), so the numbers compare.
+    allocations, schedule_result, outcomes, final_stations = run_chargeflow(
+        state.stations, state.pending_evs, state.predictions
+    )
     n = len(state.pending_evs)
-    station_loads = [s["current_load_kw"] / s["grid_limit_kw"] for s in state.stations]
-    load_imbalance = max(station_loads) - min(station_loads) if station_loads else 0
-
-    optimised_metrics = {
-        "strategy": "ChargeFlow AI",
-        "avg_wait_min": round(total_wait / n, 1),
-        "avg_queue_length": round(total_queue / len(state.stations), 1),
-        "peak_grid_utilisation": round(max(station_loads) * 100, 1),
-        "grid_overload_events": grid_overloads,
-        "load_imbalance": round(load_imbalance * 100, 1),
-        "total_evs": n,
-        "schedule_summary": {
-            "active_evs": schedule_result.get("active_evs", 0),
-            "delayed_evs": schedule_result.get("delayed_evs", 0),
-            "avg_delay_min": schedule_result.get("avg_delay_min", 0),
-            "total_cost_rs": schedule_result.get("total_cost_rs", 0),
-        },
+    optimised_metrics = compute_metrics("ChargeFlow AI", outcomes, final_stations)
+    optimised_metrics["schedule_summary"] = {
+        "active_evs": schedule_result["active_evs"],
+        "delayed_evs": schedule_result["delayed_evs"],
+        "avg_delay_min": schedule_result["avg_delay_min"],
+        "total_cost_rs": schedule_result["total_cost_rs"],
+        "solver": schedule_result["solver"],
     }
+    if schedule_result["feasibility_issues"]:
+        optimised_metrics["feasibility_issues"] = schedule_result["feasibility_issues"]
 
-    if feasibility_issues:
-        optimised_metrics["feasibility_issues"] = feasibility_issues
-
+    state.stations = final_stations
     state.optimised_metrics = optimised_metrics
     state.allocated_evs = allocations
+    state.pending_evs = []  # handled; a second optimise must not apply them again
     state.is_optimised = True
 
-    # Calculate comparison
-    comparison = None
-    if state.baseline_metrics:
-        b = state.baseline_metrics
-        o = optimised_metrics
-        comparison = {
-            "wait_reduction_pct": round(
-                (b["avg_wait_min"] - o["avg_wait_min"]) / max(b["avg_wait_min"], 0.1) * 100, 1
-            ),
-            "queue_reduction_pct": round(
-                (b["avg_queue_length"] - o["avg_queue_length"]) / max(b["avg_queue_length"], 0.1) * 100, 1
-            ),
-            "peak_load_reduction_pct": round(
-                (b["peak_grid_utilisation"] - o["peak_grid_utilisation"]) / max(b["peak_grid_utilisation"], 0.1) * 100, 1
-            ),
-            "overload_reduction": b["grid_overload_events"] - o["grid_overload_events"],
-            "imbalance_reduction_pct": round(
-                (b["load_imbalance"] - o["load_imbalance"]) / max(b["load_imbalance"], 0.1) * 100, 1
-            ),
-        }
+    comparison = compare(state.baseline_metrics, optimised_metrics) if state.baseline_metrics else None
 
     # Prices after optimisation
     prices = calculate_all_prices(state.stations, state.predictions)

@@ -9,7 +9,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 sys.path.insert(0, PROJECT_ROOT)
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from backend.app.core.scoring import rank_stations
 from backend.app.core.pricing import calculate_all_prices
@@ -19,12 +19,18 @@ router = APIRouter()
 
 class AllocateRequest(BaseModel):
     ev_id: str = "DRIVER01"
-    current_soc: int = 25
-    target_soc: int = 90
-    max_charge_rate_kw: int = 60
-    latitude: float = 13.060
-    longitude: float = 80.260
-    deadline: str | None = None
+    current_soc: int = Field(25, ge=0, le=100)
+    target_soc: int = Field(90, ge=0, le=100)
+    max_charge_rate_kw: int = Field(60, gt=0, le=400)
+    latitude: float = Field(13.060, ge=-90, le=90)
+    longitude: float = Field(80.260, ge=-180, le=180)
+    deadline: str | None = None  # accepted for the UI; not used in scoring yet
+
+    @model_validator(mode="after")
+    def _target_above_current(self):
+        if self.target_soc <= self.current_soc:
+            raise ValueError("target_soc must be greater than current_soc")
+        return self
 
 
 @router.post("/allocate")
