@@ -1,520 +1,344 @@
 # ChargeFlow AI
 
-**Predictive & Grid-Aware EV Charging Optimisation**
+**Predictive, grid-aware coordination for EV charging networks**
 
-ChargeFlow AI is an intelligent EV charging coordination platform that combines demand forecasting, explainable station allocation, grid-aware charging optimisation, and dynamic incentive pricing to reduce charging congestion and distribute demand more effectively across a network.
+ChargeFlow AI decides where incoming electric vehicles should charge and how much power each one should get. It forecasts demand at each station, recommends stations with a score you can read and question, schedules charging so stations stay within their grid limits, and nudges drivers with prices towards quieter stations.
 
-> **PoC Disclaimer:** ChargeFlow AI is currently demonstrated using a deterministic synthetic five-station network in Chennai. Station telemetry, charging sessions, EV requests, and benchmark scenarios are simulated and are not intended to represent live charging infrastructure.
-
----
-
-## 📌 Problem Statement
-
-Public Electric Vehicle (EV) fast-charging infrastructure can experience significant spatial and temporal demand imbalance:
-
-- **Spatial Imbalance:** Drivers may cluster at popular charging locations, creating long queues while nearby stations remain underutilised.
-- **Temporal & Grid Stress:** Uncoordinated peak arrivals can push simulated station demand toward or beyond configured grid capacity limits.
-- **Driver Friction:** Congested stations can increase waiting times and make charging less predictable.
-- **Economic Inefficiency:** Static pricing provides limited incentive for drivers to consider less-congested alternatives.
-- **Poor Coordination:** Current charging decisions can be made without jointly considering distance, queue pressure, available chargers, grid headroom, and predicted future demand.
-
-### Core Question
-
-> **Can we predict charging demand, intelligently allocate incoming EVs, schedule charging within grid constraints, and influence driver behaviour to reduce network congestion?**
+> **This is a proof of concept.** Everything runs on synthetic data: five made-up stations in Chennai, generated charging history, and scripted demand surges. None of it describes real charging infrastructure, and the results below show how the system behaves in a controlled simulation, not how it would perform in the field.
 
 ---
 
-## 💡 Solution Overview
+## The problem
 
-**ChargeFlow AI** addresses the problem through five coordinated components:
+Public fast chargers tend to be busy in the wrong places at the wrong times.
 
-1. **Demand & Congestion Forecasting**
-   - LightGBM regression model
-   - Demand prediction 60 and 120 minutes ahead
-   - Uses temporal, lag, rolling-demand, and station-level features
+- **Drivers cluster.** Everyone heads for the same well-known station, so it builds a long queue while chargers a few kilometres away sit idle.
+- **Peaks stress the grid.** When many cars plug in at once, a station can draw more power than its transformer is rated for.
+- **Waits are unpredictable.** A driver has no easy way to know which nearby station will actually get them charged soonest.
+- **Prices don't help.** A flat price per kWh gives nobody a reason to try a less crowded station.
+- **Nothing looks at the whole picture.** Distance, queues, free chargers, grid headroom and expected demand are rarely weighed together.
 
-2. **Explainable Multi-Factor Station Allocation**
-   - Transparent five-factor scoring model
-   - Considers distance, availability, queue, grid headroom, and future load
-   - Produces an interpretable station recommendation
-
-3. **Grid-Aware Charging Scheduling**
-   - PuLP-based Mixed Integer Linear Programming (MILP)
-   - Allocates charging power while respecting configured grid, charger, and EV charging-rate constraints
-   - Distinguishes actively charging and deferred EVs
-
-4. **Dynamic Incentive Pricing**
-   - Adjusts station prices according to congestion, queue pressure, and predicted future congestion
-   - Makes underutilised stations more attractive and congested stations less attractive
-
-5. **Interactive Operator & Driver Interfaces**
-   - React-based operations dashboard
-   - Geospatial station monitoring
-   - Peak-demand and grid-constraint simulations
-   - Driver station recommendation portal
-   - Before-versus-after benchmark comparison
+The question this project explores is simple: **if we can forecast demand, spread cars across stations sensibly, keep each station within its power limit and use price to influence drivers, how much congestion can we remove?**
 
 ---
 
-## 🏗️ Architecture & System Design
+## How it works
+
+ChargeFlow has five parts:
+
+1. **Demand forecasting.** A LightGBM model predicts how many charging sessions will start at each station in the coming hours.
+2. **Station recommendation.** Each station gets a score from five factors (distance, free chargers, queue, grid headroom and forecast load), and the driver sees how much each factor contributed.
+3. **Charging schedule.** An optimisation model (a mixed-integer linear program solved with PuLP) decides which cars start charging now and at what power, without exceeding a station's grid limit or its free chargers.
+4. **Incentive pricing.** Prices rise at busy stations and fall at quiet ones, so drivers have a reason to spread out.
+5. **Two web interfaces.** An operator dashboard with a live map, charts and scenario controls, and a driver portal that recommends a station and explains why.
 
 ```text
-+-------------------------------------------------------------------------------+
-|                              ChargeFlow AI                                    |
-+-------------------------------------------------------------------------------+
-
-       [ EV Driver Requests ]                 [ Simulated Grid Telemetry ]
-                 │                                      │
-                 └──────────────────┬───────────────────┘
-                                    ▼
-              +---------------------------------------------+
-              |              FastAPI Backend                |
-              |                                             |
-              |  /api/stations   /api/forecast              |
-              |  /api/allocate   /api/schedule              |
-              |  /api/simulate/* /api/metrics               |
-              +-------------------------┬-------------------+
-                                        │
-                                        ▼
-              +---------------------------------------------+
-              |          Core Decision Engines              |
-              |                                             |
-              |  1. LightGBM Demand Forecasting             |
-              |  2. Explainable Station Scoring             |
-              |  3. PuLP / MILP Charging Scheduler          |
-              |  4. Dynamic Incentive Pricing               |
-              +-------------------------┬-------------------+
-                                        │
-                    ┌───────────────────┼───────────────────┐
-                    ▼                   ▼                   ▼
-             Station State       Charging Schedule    Price / Incentive
-                    │                   │                   │
-                    └───────────────────┼───────────────────┘
-                                        ▼
-              +---------------------------------------------+
-              |          React Operator Dashboard           |
-              |                                             |
-              |  • Station Map                              |
-              |  • KPI Cards                                |
-              |  • Grid Load Charts                         |
-              |  • Queue & Wait Indicators                  |
-              |  • Demand Forecast Visualisation            |
-              |  • Simulation Controls                      |
-              |  • Before / After Benchmark                 |
-              +---------------------------------------------+
-                                        │
-                                        ▼
-              +---------------------------------------------+
-              |              Driver Portal                  |
-              |                                             |
-              |  • Current Location                         |
-              |  • Battery / Target SOC                     |
-              |  • Recommended Station                      |
-              |  • Score Breakdown                          |
-              |  • Price & Incentive                        |
-              |  • Alternative Stations                     |
-              +---------------------------------------------+
+   Driver requests            Simulated station telemetry
+          │                               │
+          └───────────────┬───────────────┘
+                          ▼
+                  FastAPI backend  (/api/...)
+                          │
+     ┌──────────────┬─────┴──────────┬────────────────┐
+     ▼              ▼                ▼                ▼
+ Forecasting   Station scoring   Charging schedule   Pricing
+ (LightGBM)    (5 factors)       (PuLP MILP)         (incentives)
+     └──────────────┴─────┬──────────┴────────────────┘
+                          ▼
+         React operator dashboard  ·  Driver portal
 ```
 
 ---
 
-## 📐 Core Decision Engines
+## Station recommendation
 
-### 1. Explainable Multi-Factor Station Allocation
+For a driver and a candidate station, ChargeFlow works out five scores between 0 and 1, where 1 is best, and adds them up with fixed weights:
 
-For an incoming EV request $e$ and candidate station $s$, ChargeFlow computes five normalised scores in the range $[0, 1]$, where $1.0$ represents the most favourable condition:
+$$\text{Score} = 0.25\,S_{\text{dist}} + 0.25\,S_{\text{avail}} + 0.20\,S_{\text{queue}} + 0.20\,S_{\text{headroom}} + 0.10\,S_{\text{future}}$$
 
-$$\text{Score}(s, e) = w_d \cdot S_{\text{dist}} + w_a \cdot S_{\text{avail}} + w_q \cdot S_{\text{queue}} + w_h \cdot S_{\text{headroom}} + w_f \cdot S_{\text{future}}$$
+| Factor | Weight | How it is scored |
+|---|:---:|---|
+| **Distance** | 0.25 | $1 - d/20$ for a distance of $d$ km, so anything 20 km or further away scores 0. |
+| **Availability** | 0.25 | The share of the station's chargers that are free right now. |
+| **Queue** | 0.20 | $1 - q / (2N)$ for $q$ cars waiting and $N$ chargers, so a queue twice as long as the number of chargers scores 0. |
+| **Grid headroom** | 0.20 | The share of the station's grid limit that is still unused. |
+| **Forecast load** | 0.10 | One minus the forecast charger utilisation. If no forecast is available, this is a neutral 0.5. |
 
-#### Default Weight Configuration
+The highest total wins. The driver portal shows the breakdown, so a recommendation can always be explained.
 
-| Factor | Weight ($w$) |
-|---|:---:|
-| **Distance** | 25% ($0.25$) |
-| **Availability** | 25% ($0.25$) |
-| **Queue** | 20% ($0.20$) |
-| **Grid Headroom** | 20% ($0.20$) |
-| **Future Load** | 10% ($0.10$) |
-
-#### Component Formulations
-
-- **Distance Score ($S_{\text{dist}}$):**
-  $$S_{\text{dist}} = \max\left(0, 1 - \frac{d_{\text{km}}}{20}\right)$$
-  *A closer station receives a higher score, with the score clipped at zero beyond the 20 km threshold.*
-
-- **Availability Score ($S_{\text{avail}}$):**
-  $$S_{\text{avail}} = \frac{N_{\text{avail}}}{\max(N_{\text{total}}, 1)}$$
-  *Stations with more available charging capacity receive a higher score.*
-
-- **Queue Score ($S_{\text{queue}}$):**
-  $$S_{\text{queue}} = \max\left(0, 1 - \frac{L_{\text{queue}}}{\max(2 \times N_{\text{total}}, 1)}\right)$$
-  *Stations with shorter queues receive a higher score.*
-
-- **Grid Headroom Score ($S_{\text{headroom}}$):**
-  $$S_{\text{headroom}} = \text{clip}\left(\frac{P_{\text{limit}} - P_{\text{load}}}{\max(P_{\text{limit}}, 1)}, 0, 1\right)$$
-  *Stations with more unused transformer/grid capacity receive a higher score.*
-
-- **Future Load Score ($S_{\text{future}}$):**
-  $$S_{\text{future}} = 1 - U_{\text{pred}}$$
-  *A station predicted to remain lightly utilised receives a higher score. If a prediction is unavailable, a neutral default of 0.5 is used.*
-
-#### Final Recommendation
-The final station score is a weighted combination of these five factors. The Driver Portal exposes the score breakdown transparently so that recommendations can be explained rather than presented as a black-box decision.
+**Departure time.** A driver can also say when they need to leave. For each station, ChargeFlow then estimates the drive (assuming an average city speed of 25 km/h), the expected wait in the queue and the time to charge to the target battery level, and works out when the car would be ready. Stations that get the car ready in time are listed first, in score order. If no station can make it, the one that finishes soonest is recommended, together with a note saying the departure time can't be met.
 
 ---
 
-### 2. Grid-Aware Charging Scheduling — PuLP MILP
+## Charging schedule
 
-For each assigned EV $i$, the optimiser determines:
-- $P_i \ge 0$: Charging power in kW
-- $z_i \in \{0, 1\}$: Binary status ($1$ = active charging, $0$ = deferred/queued)
+Once cars have been assigned to stations, the scheduler decides for each station which of its cars start charging now and how much power each one gets. For every car $i$ it chooses:
 
-#### Objective Function
-$$\min \left[ \sum_{i} \lambda_i (1 - z_i) - \sum_{i} P_i \right]$$
+- $P_i$: charging power in kW
+- $z_i$: 1 if the car starts charging now, 0 if it has to wait in the queue
 
-where:
-- $\lambda_i = 1000 + (100 - \text{SOC}_i)$ is the penalty for deferring EV $i$
-- $z_i = 1$ indicates active charging; $z_i = 0$ indicates deferred charging
+It then minimises:
 
-*Each deferral penalty is larger than any EV's maximum power, so the solver first starts as many EVs as the grid and free chargers allow, and only then spends spare headroom on faster charging. EVs with lower battery are costlier to defer, so they are served (and queued) first. The energy each EV needs is fixed, so its cost (energy × price) does not depend on the power chosen: cost is reported, not minimised.*
+$$\sum_i \lambda_i (1 - z_i) \;-\; \sum_i P_i \qquad \text{with } \lambda_i = 1000 + (100 - \text{battery \%}_i)$$
 
-#### Constraints
+In plain terms, the penalty for leaving a car waiting is far bigger than any one car's charging power (at most 150 kW). So the solver first starts as many cars as it can, and only then uses any spare capacity to make them charge faster. Cars with emptier batteries carry a slightly bigger penalty, so when there isn't room for everyone, they are served first, and they also go to the front of the queue.
 
-1. **Grid Headroom Constraint:**
-   $$\sum_{i} P_i \le P_{\text{limit}} - P_{\text{load}}$$
-   *Total charging power assigned to EVs must remain strictly within available grid headroom ($P_{\text{limit}} - P_{\text{load}}$).*
+The solution must respect four limits:
 
-2. **Charger Capacity Constraint:**
-   $$\sum_{i} z_i \le N_{\text{free}}$$
-   *The number of EVs started cannot exceed the station's currently free chargers ($N_{\text{free}}$).*
+1. **Grid headroom:** the power given to all cars together can't exceed the station's grid limit minus its existing load.
+2. **Free chargers:** the number of cars started can't exceed the number of chargers currently free.
+3. **Power cap:** each car gets no more than its own maximum charging rate, and no more than one charger can deliver (the station's maximum power divided by its number of chargers).
+4. **Minimum power:** a car that starts charging gets at least 10 kW.
 
-3. **EV Maximum Charging Rate:**
-   $$P_i \le \min\left(P_{i, \text{max}},\ P_{\text{charger}}\right) \cdot z_i$$
-   *An EV cannot receive more than its onboard maximum rate ($P_{i, \text{max}}$) or the per-charger limit ($P_{\text{charger}}$ = station max power / chargers).*
+Cost isn't part of the objective. The energy a car needs is fixed, so it costs the same whatever power is chosen; the scheduler reports it rather than minimising it.
 
-4. **Minimum Active Charging Power:**
-   $$P_i \ge 10 \cdot z_i$$
-   *An EV marked as active must receive at least 10 kW.*
+The result lists, for every car, its power, its status (`charging`, `queued`, or `not_needed` if it is already at its target), how long charging will take, what it will cost, and, for queued cars, its place in the queue and an expected wait of 12 minutes per place. If PuLP or its solver isn't installed, a simple greedy method applies the same rules instead.
 
-#### Optimisation Output
-The scheduler returns per-EV charging power, status (`charging`, `queued` or `not_needed`), estimated duration, cost, queue position and delay. Active EVs consume scheduled power; queued EVs join the station queue without consuming power and wait 12 min per queue position. If PuLP or its solver is unavailable, a greedy fallback applies the same rules.
-
-> **PoC Note:** Target SOC is used to estimate energy requirement, duration, and cost. Deadline-aware energy fulfilment is not currently enforced as a hard MILP constraint and is planned as a future extension.
+> **Limitation:** the schedule covers a single moment in time. It doesn't plan power over the coming hours, so it can't guarantee that every car will be fully charged by its departure time. That would need a time-indexed model (see *Future work*).
 
 ---
 
-### 3. Dynamic Incentive Pricing
+## Incentive pricing
 
-ChargeFlow adjusts station prices according to current and predicted network conditions:
+Each station's price starts from a base of ₹16/kWh and is adjusted in three ways:
 
-$$\text{Price}_s = \text{BasePrice} + \Delta_{\text{congestion}} + \Delta_{\text{queue}} + \Delta_{\text{forecast}}$$
+$$\text{Price} = 16 + \Delta_{\text{load}} + \Delta_{\text{queue}} + \Delta_{\text{forecast}}$$
 
-#### Pricing Parameters
-- **Base Price:** ₹16.0 / kWh
-- **Congestion Adjustment ($\Delta_{\text{congestion}}$):**
-  - $-₹4.0$ / kWh at 0% utilisation
-  - $₹0.0$ adjustment at 50% utilisation
-  - $+₹5.0$ / kWh at 100% utilisation
-- **Queue Adjustment ($\Delta_{\text{queue}}$):**
-  - $+₹0.5$ / kWh per queued EV (capped at $+₹3.0$ / kWh)
-- **Forecast Adjustment ($\Delta_{\text{forecast}}$):**
-  - $+₹0.5$ / kWh for moderate predicted congestion ($>40\%$)
-  - $+₹1.5$ / kWh for high predicted congestion ($>70\%$)
-- **Price Bounds:** Minimum ₹10.0 / kWh, Maximum ₹25.0 / kWh
+- **Load:** scales linearly from a ₹4 discount at an idle station, through no change at 50% of the grid limit, to a ₹5 surcharge at 100%.
+- **Queue:** adds ₹0.50 for every car waiting, up to ₹3.
+- **Forecast:** adds ₹0.50 if the forecast congestion risk is above 40%, or ₹1.50 if it is above 70%.
 
-*The pricing mechanism encourages drivers to choose underutilised stations and disincentivises joining overcrowded hubs.*
+The final price is kept between ₹10 and ₹25 per kWh. Cheaper prices at quiet stations and higher prices at crowded ones give drivers a reason to spread out.
 
 ---
 
-## 📈 Demand Forecasting
+## Demand forecasting
 
-ChargeFlow uses a LightGBM regression model to predict how many charging sessions will **start** at each station in a given hour:
+The model predicts **how many charging sessions will start at a station in a given hour**. It forecasts 60 and 120 minutes ahead (the data is hourly, so there is nothing finer), and it uses the simulation's clock rather than your computer's: 08:00 in the normal scenario, 17:30 in the peak scenarios.
 
-- **Forecast Horizons:** 60 min and 120 min (the data is hourly), measured from the simulation clock (08:00 normally, 17:30 in the peak scenarios), not the wall clock.
-- **Training data:** a complete station × hour grid; hours with no sessions count as 0, so every lag is a true time lag. The first 24 hours are dropped as warm-up.
-- **Engineered Feature Groups** (defined once in `ml/feature_spec.py` and shared by training and serving):
-  - Hour of day, day of week, weekend indicator, station identifier
-  - Trailing demand means (3h, 6h, 12h) and demand lags (1h, 24h)
-  - Morning/evening peak indicators and cyclical sine/cosine encodings
-- **From arrivals to congestion:** expected concurrent sessions = predicted arrivals × mean session length (Little's law); dividing by the station's chargers gives predicted utilisation, and congestion risk rises from 0 at 50% to 1 at 100%.
+**Training data.** The charging history is turned into one row per station per hour. Hours with no sessions are kept as zeros, so "one hour ago" in the data really means one hour ago. The first 24 hours are dropped because their history isn't known yet.
 
-**Cross-validation (3 time-ordered folds, synthetic data):**
+**Inputs.** The model sees:
+
+- the hour, day of the week, whether it's a weekend, and which station it is
+- demand in the previous hour and at the same hour the day before
+- average demand over the previous 3, 6 and 12 hours
+- flags for the morning and evening peaks, plus sine and cosine encodings of the hour and weekday
+
+The list of inputs and the code that builds them live in one place, `ml/feature_spec.py`, which both training and live prediction use, so the two can't drift apart.
+
+**From arrivals to congestion.** The number of cars charging at once is roughly the arrivals per hour multiplied by the average session length (this is Little's law). Dividing by the number of chargers gives the expected utilisation. Congestion risk is 0 up to 50% utilisation and rises to 1 at 100%.
+
+**How accurate is it?** The model is compared with two simple baselines on three time-ordered splits of the data:
 
 | Method | MAE | RMSE |
 |---|:---:|:---:|
 | LightGBM | 0.340 | 0.449 |
-| Seasonal profile (mean for station, weekday, hour) | 0.297 | 0.487 |
+| Average for the same station, weekday and hour | 0.297 | 0.487 |
 | Same hour yesterday | 0.485 | 0.855 |
 
-LightGBM has the lowest squared error but not the lowest absolute error: on this synthetic data, demand depends almost only on station, hour and weekend, so a simple seasonal profile is hard to beat. `python ml/train.py` prints this comparison and saves it in `ml/models/metrics.json`.
+To be upfront: LightGBM makes fewer large mistakes (lower RMSE), but the plain average beats it on typical error (MAE). That isn't surprising. The synthetic data was generated almost entirely from the station, the hour and whether it's a weekend, so there is little left for a model to discover. Running `python ml/train.py` prints this comparison and saves it to `ml/models/metrics.json`.
 
-> **Limitation:** the simulation has no live feed of past arrivals, so at serving time the lag and trailing-mean inputs come from each station's typical demand for that weekday and hour. Live queues and charger occupancy are not model inputs; the station scorer weighs them separately. With this data, predicted utilisation never exceeds about 41% of a station's chargers at any hour of the week, so congestion risk is always 0 and the forecast-based price surcharge never applies.
+> **Limitations:** the simulation has no live record of recent arrivals, so when making a live forecast, the "previous hours" are filled in with each station's typical demand for that weekday and hour. Live queues and charger occupancy are not model inputs; the recommendation score handles those directly. With this data, forecast utilisation never goes above about 41% at any hour of the week, so congestion risk is always 0 and the forecast part of the price never kicks in.
 
 ---
 
-## 🧪 Simulation & Benchmarking
+## Simulation and benchmark results
 
-ChargeFlow includes a deterministic simulation environment for reproducible evaluation across three scenarios:
+The simulator is deterministic, so every run gives the same numbers. It has three scenarios:
 
-1. **Normal Scenario:** Balanced baseline demand across the network.
-2. **Peak Demand Scenario:** A burst of incoming EV requests concentrated near ST01 (Central Chennai).
-3. **Grid Constraint Scenario:** Derated transformer capacities at ST01 and ST03 to evaluate response under physical grid limits.
+1. **Normal:** the stations as described in `data/stations.csv`, at 08:00.
+2. **Peak demand:** at 17:30, Central Chennai (ST01) is already near its grid limit with eight cars queuing, and twelve more cars arrive close by.
+3. **Grid constraint:** the same surge, but the transformers at ST01 and ST03 are derated (to 400 kW and 280 kW).
 
-### Optimisation Flow
+Every scenario starts again from the original station data, so running them in any order gives the same result.
 
-```text
-EV Requests ──► Demand Forecast ──► Station Scoring ──► Station Assignment
-                                                              │
-                                                              ▼
-Metrics ◄── Station State Update ◄── Per-EV Power ◄── PuLP MILP Scheduling
-```
+The benchmark compares ChargeFlow with an **uncoordinated baseline**, where every driver simply goes to the nearest station. To keep the comparison fair, both strategies start from the same situation and follow the same rules: a car that finds a free charger starts charging and draws power, and any other car joins the queue and waits 12 minutes per place in line. Both are scored by the same function (`compute_metrics` in `simulation/strategies.py`).
 
-### Benchmark Results: Uncoordinated Baseline vs. ChargeFlow AI
+**Peak-demand scenario, 12 arriving cars, without forecasts:**
 
-> **Benchmark Context:** Results are generated deterministically using a synthetic 12-EV peak-demand scenario, without demand forecasts. They demonstrate the behaviour of the PoC under controlled conditions and are not real-world performance measurements.
-
-Both strategies start from the same station snapshot, follow the same rules (an EV that starts takes a free charger and draws power; otherwise it joins the queue and waits 12 min per queue position), and are scored by the same function, `simulation/strategies.py: compute_metrics`.
-
-| Metric | Uncoordinated Baseline | ChargeFlow AI Optimisation | Change |
+| Metric | Nearest station | ChargeFlow AI | Change |
 |---|:---:|:---:|:---:|
-| **EVs charging now / queued** | `1 / 11` | `12 / 0` | |
-| **Average Waiting Time** | `154.0 min` | `0.0 min` | **-100%** |
-| **Longest Wait** | `228 min` | `0 min` | |
-| **Average Travel Distance** | `0.61 km` | `9.0 km` | *+8.4 km (trade-off)* |
-| **Average Station Queue** | `5.2 EVs` | `3.0 EVs` | **-42.3%** |
-| **Peak Grid Utilisation** | `107.0%` *(Overload)* | `95.0%` | **-11.2%** |
-| **Stations Over Grid Limit** | `1` | `0` | **-1** |
-| **Station Load Imbalance** | `79.3%` | `24.2%` | **-69.5%** |
+| Cars charging now / waiting | 1 / 11 | 12 / 0 | |
+| Average wait | 154 min | 0 min | −100% |
+| Longest wait | 228 min | 0 min | |
+| Average distance driven | 0.6 km | 9.0 km | +8.4 km |
+| Average queue per station | 5.2 cars | 3.0 cars | −42% |
+| Highest station load (share of grid limit) | 107% | 95% | −11% |
+| Stations over their grid limit | 1 | 0 | −1 |
+| Load imbalance between stations | 79% | 24% | −70% |
 
-The wait-time gain comes from sending EVs to stations with free chargers, which means driving further (about 9 km on average instead of under 1 km). In the grid-constraint scenario (`python simulation/benchmark.py grid_constraint`), ST01 is already over its derated limit before any EV arrives, so neither strategy can bring it back under: ChargeFlow avoids adding load there but still shows 1 station over the limit.
+Under the baseline, all twelve cars go to Central Chennai, which has a single free charger: one car starts charging and pushes the station over its limit, and the other eleven queue. ChargeFlow sends them to Anna Nagar, Adyar and OMR, where there are free chargers and spare grid capacity, so every car starts straight away and no station is overloaded.
 
----
+The cost is distance: drivers travel about 9 km on average instead of under 1 km. Whether that is worth it depends on how much a driver values their time compared with the drive. The distance weight in the score is the setting to change if you want a different balance.
 
-## 📁 Repository Structure
-
-```text
-chargeflow-ai/
-├── README.md                           # Documentation
-├── .gitignore                          # Git ignore rules
-├── requirements.txt                    # Python dependencies
-│
-├── data/
-│   ├── stations.csv                    # 5 synthetic Chennai demonstration stations
-│   ├── charging_sessions.csv           # Historical synthetic charging sessions
-│   ├── ev_requests.csv                 # Incoming synthetic EV requests
-│   └── features.csv                    # Engineered ML feature dataset
-│
-├── backend/
-│   └── app/
-│       ├── main.py                     # FastAPI entry point & CORS
-│       ├── api/
-│       │   ├── stations.py             # GET /api/stations, GET /api/stations/{id}
-│       │   ├── forecasting.py          # POST /api/forecast
-│       │   ├── allocation.py           # POST /api/allocate
-│       │   ├── scheduling.py           # POST /api/schedule
-│       │   └── simulation.py           # POST /api/simulate/* & GET /api/metrics
-│       └── core/
-│           ├── optimizer.py            # PuLP MILP grid-constrained power scheduler
-│           ├── scoring.py              # Explainable 5-factor scoring engine
-│           └── pricing.py              # Dynamic behavioral incentive pricing
-│
-├── ml/
-│   ├── generate_features.py            # Feature engineering pipeline
-│   ├── feature_spec.py                 # Feature list + feature code shared by training and serving
-│   ├── train.py                        # LightGBM trainer with time-ordered CV and baselines
-│   ├── predict.py                      # Forecasts at the simulation clock (60 / 120 min)
-│   └── models/
-│       ├── demand_model.pkl            # Model bundle (not committed; created by train.py)
-│       └── metrics.json                # Model validation metrics
-│
-├── simulation/
-│   ├── generate_data.py                # Deterministic synthetic data generator
-│   ├── simulator.py                    # State manager & scenario setup
-│   ├── strategies.py                   # Baseline + ChargeFlow strategies and shared metrics
-│   ├── baseline.py                     # Standalone baseline benchmark
-│   ├── benchmark.py                    # Side-by-side comparative benchmark runner
-│   └── scenarios/
-│       ├── normal.json                 # Balanced baseline scenario
-│       ├── peak.json                   # 12-EV surge scenario
-│       └── grid_constraint.json        # Transformer capacity reduction scenario
-│
-├── frontend/
-│   ├── package.json                    # React 19, Tailwind v4, Recharts, Leaflet
-│   ├── vite.config.js                  # Vite bundler configuration
-│   ├── index.html                      # HTML entry with dark theme
-│   └── src/
-│       ├── main.jsx                    # React root entry
-│       ├── App.jsx                     # Top-level shell with navigation
-│       ├── index.css                   # Tailwind v4 theme & custom utilities
-│       ├── components/
-│       │   ├── MapView.jsx             # Leaflet dark-theme map with status pins
-│       │   ├── StationPanel.jsx        # Station utilisation & capacity cards
-│       │   ├── DemandChart.jsx         # Multi-horizon demand forecast chart
-│       │   ├── GridLoadChart.jsx       # Load vs. grid capacity bar chart
-│       │   ├── QueuePanel.jsx          # Station queue length & wait badges
-│       │   ├── Recommendation.jsx      # Transparent recommendation breakdown card
-│       │   └── SimulationControls.jsx  # Interactive simulation scenario buttons
-│       ├── pages/
-│       │   ├── Dashboard.jsx           # Operator operations dashboard
-│       │   └── DriverPortal.jsx        # Driver station finder & preset form
-│       └── services/
-│           └── api.js                  # Axios/Fetch REST API client
-│
-├── tests/
-│   ├── test_scheduler_and_benchmark.py # Scheduler, benchmark and scenario regression tests
-│   └── test_ml.py                      # Feature, train/serve consistency and forecast tests
-│
-└── demo/
-    └── demo_script.md                  # Step-by-step presentation script
-```
+In the grid-constraint scenario (`python simulation/benchmark.py grid_constraint`), ST01's existing load is already above its derated limit before any new car arrives. ChargeFlow doesn't add any load there, but it can't bring the station back under the limit, so both strategies show one station over its limit.
 
 ---
 
-## 🛠️ Tech Stack
+## Getting started
 
-| Layer | Technology |
-|---|---|
-| **Frontend** | React 19, Vite, Tailwind CSS v4, Recharts, React Leaflet, Lucide React |
-| **Backend** | Python 3.12, FastAPI, Pydantic, Uvicorn |
-| **Machine Learning** | LightGBM, Scikit-learn, Pandas, NumPy, Joblib |
-| **Optimisation** | PuLP with CBC Solver (Mixed Integer Linear Programming) |
-| **Geospatial** | Leaflet with CartoDB Dark Matter tiles, Haversine Distance |
-| **Data & Simulation** | Deterministic synthetic generator & scenario engine |
+You'll need Python 3.10 or newer (3.12 is recommended) and Node.js 18 or newer with npm.
 
----
+### Backend
 
-## ⚡ Quick Start & Installation
-
-### 1. Prerequisites
-- Python 3.10+ (Python 3.12 recommended)
-- Node.js 18+ & npm
-
-### 2. Backend Setup
 ```bash
-# Navigate to project root
 cd chargeflow-ai
 
-# Create and activate virtual environment
+# Create and activate a virtual environment
 python -m venv venv
-# Windows:
-.\venv\Scripts\activate
-# Linux/macOS:
-source venv/bin/activate
+.\venv\Scripts\activate          # Windows
+source venv/bin/activate         # macOS / Linux
 
-# Install dependencies
 pip install -r requirements.txt
 
-# Train the forecasting model (required once: the model file is not committed)
+# Train the forecasting model. You need to do this once: the trained model isn't stored in Git.
 python ml/train.py
 
-# (Optional) Regenerate the synthetic data first
-python simulation/generate_data.py
-
-# Launch FastAPI backend server
-python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
+# Start the API
+python -m uvicorn backend.app.main:app --port 8000 --reload
 ```
-*Backend runs on `http://localhost:8000` (Interactive Swagger docs at `http://localhost:8000/docs`).*
 
-### 3. Frontend Setup
+The API runs at `http://localhost:8000`, with interactive documentation at `http://localhost:8000/docs`. The model is loaded when the server starts. If you skip the training step, everything still works except the forecasts.
+
+To regenerate the synthetic data from scratch, run `python simulation/generate_data.py` before training.
+
+### Frontend
+
+In a second terminal:
+
 ```bash
-# Open a new terminal
 cd chargeflow-ai/frontend
-
-# Install dependencies
 npm install
-
-# Start Vite development server
 npm run dev
 ```
-*Frontend runs on `http://localhost:5173`.*
 
----
+Then open `http://localhost:5173`. The development server passes `/api` requests on to the backend on port 8000.
 
-## 🔌 API Endpoints
+### Benchmark and tests
 
-| Method & Endpoint | Description |
-|---|---|
-| `GET /api/stations` | Retrieve live states for all stations |
-| `GET /api/stations/{id}` | Retrieve individual station state & telemetry |
-| `POST /api/forecast` | Generate multi-horizon demand forecasts |
-| `POST /api/allocate` | Recommend optimal station with score breakdown |
-| `POST /api/schedule` | Generate grid-constrained charging schedule via PuLP |
-| `POST /api/simulate/peak` | Inject peak-demand surge scenario |
-| `POST /api/simulate/grid-constraint` | Inject transformer constraint scenario |
-| `POST /api/simulate/optimize` | Execute ChargeFlow AI two-stage optimisation |
-| `POST /api/simulate/reset` | Reset simulation state to normal baseline |
-| `GET /api/metrics` | Retrieve live network KPIs and comparison metrics |
-
----
-
-## 🧪 Running the Benchmark
-
-The comparative benchmark can be executed directly from the terminal without the frontend:
+You can run the benchmark straight from the terminal, without the frontend:
 
 ```bash
-python simulation/benchmark.py                   # peak scenario
-python simulation/benchmark.py grid_constraint   # derated transformers
+python simulation/benchmark.py                   # peak-demand scenario
+python simulation/benchmark.py grid_constraint   # with derated transformers
 ```
 
-This runs the deterministic scenario through both the Uncoordinated Baseline and ChargeFlow AI, scores both with the same metrics function, and prints the comparison.
-
-### Tests
+And the test suite:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The scheduler and benchmark tests need only PuLP. The ML tests need NumPy, pandas and scikit-learn, and the forecast tests also need a trained model (`python ml/train.py`); they are skipped when those are missing.
+The scheduler, benchmark and recommendation tests only need PuLP and FastAPI. The forecasting tests also need NumPy, pandas and scikit-learn, plus a trained model; if any of those are missing, the tests are skipped rather than failed.
+
+> **Windows tip:** if importing NumPy fails with *"An Application Control policy has blocked this file"*, Windows Smart App Control is blocking NumPy's compiled libraries inside the virtual environment. Using a Python installation where NumPy is allowed to load is the simplest workaround.
 
 ---
 
-## 📍 Demonstration Geography
+## API
 
-ChargeFlow AI uses a synthetic five-station network distributed across Chennai for demonstration purposes:
+| Endpoint | What it does |
+|---|---|
+| `GET /api/stations` | All stations with their load, queue, price and forecast |
+| `GET /api/stations/{id}` | A single station |
+| `POST /api/forecast` | Forecasts for one station (including 60 and 120 minutes ahead) or for all stations, at the simulation time or at a given hour and weekday |
+| `POST /api/allocate` | Recommends a station for a driver, with the score breakdown, prices and, optionally, whether each station can meet a departure time |
+| `POST /api/schedule` | Works out a charging schedule for one car at one station |
+| `POST /api/simulate/peak` | Starts the peak-demand scenario |
+| `POST /api/simulate/grid-constraint` | Starts the grid-constraint scenario |
+| `POST /api/simulate/optimize` | Lets ChargeFlow assign and schedule the waiting cars, and returns the before-and-after comparison |
+| `POST /api/simulate/reset` | Returns to the normal scenario |
+| `GET /api/metrics` | Network-wide figures for the dashboard and the latest comparison |
 
-| Station ID | Demonstration Station | Latitude | Longitude |
+Requests are validated: for example, the target battery level has to be higher than the current one, and an unknown station ID returns a 404.
+
+---
+
+## Project layout
+
+```text
+chargeflow-ai/
+├── data/                     Synthetic stations, charging history, EV requests and model features
+├── backend/app/
+│   ├── main.py               FastAPI application
+│   ├── api/                  One module per group of endpoints
+│   └── core/
+│       ├── scoring.py        Five-factor station score
+│       ├── optimizer.py      Charging schedule (PuLP, with a greedy fallback)
+│       └── pricing.py        Incentive pricing and wait estimates
+├── ml/
+│   ├── feature_spec.py       Model inputs, shared by training and live prediction
+│   ├── generate_features.py  Builds the hourly training table
+│   ├── train.py              Trains the model and compares it with the baselines
+│   ├── predict.py            Live forecasts at the simulation time
+│   └── models/               metrics.json (committed); demand_model.pkl (created by train.py)
+├── simulation/
+│   ├── generate_data.py      Generates the synthetic data
+│   ├── simulator.py          Simulation state and scenarios
+│   ├── strategies.py         Baseline and ChargeFlow strategies, and the shared scoring
+│   ├── benchmark.py          Side-by-side comparison from the command line
+│   ├── baseline.py           Baseline results on their own
+│   └── scenarios/            Descriptions of each scenario (for reference; the code doesn't read them)
+├── frontend/src/
+│   ├── pages/                Operator dashboard and driver portal
+│   ├── components/           Map, charts, station cards, controls, recommendation card
+│   └── services/api.js       Calls to the backend
+├── tests/                    Scheduler, benchmark, forecasting and recommendation tests
+└── demo/demo_script.md       A step-by-step script for presenting the project
+```
+
+**Built with:** React 19, Vite, Tailwind CSS 4, Recharts and React Leaflet (with OpenStreetMap tiles) for the frontend; Python, FastAPI and Pydantic for the backend; LightGBM, scikit-learn and pandas for forecasting; and PuLP with the CBC solver for the charging schedule.
+
+---
+
+## Demo stations
+
+| ID | Area | Latitude | Longitude |
 |:---:|---|:---:|:---:|
-| **ST01** | Central Chennai | 13.0827 | 80.2707 |
-| **ST02** | Anna Nagar | 13.0850 | 80.2101 |
-| **ST03** | T. Nagar | 13.0418 | 80.2341 |
-| **ST04** | Adyar | 13.0067 | 80.2570 |
-| **ST05** | OMR / Perungudi | 12.9650 | 80.2460 |
+| ST01 | Central Chennai | 13.0827 | 80.2707 |
+| ST02 | Anna Nagar | 13.0850 | 80.2101 |
+| ST03 | T. Nagar | 13.0418 | 80.2341 |
+| ST04 | Adyar | 13.0067 | 80.2570 |
+| ST05 | OMR / Perungudi | 12.9650 | 80.2460 |
 
-> **Disclaimer:** These are synthetic demonstration stations. They do not represent actual charging locations or live infrastructure. The underlying algorithms are geography-agnostic and can be configured for any regional charging network.
-
----
-
-## 🔬 Limitations & Future Scope
-
-### Current PoC Scope & Limitations
-- **Simulated Telemetry:** Station telemetry, charging sessions, and EV requests are generated synthetically for reproducible evaluation.
-- **External Factors:** Live traffic congestion, weather events, and utility SCADA signals are not currently ingested.
-- **MILP Formulation:** Target SOC is used to estimate energy needs; strict departure deadlines are not currently enforced as hard linear constraints.
-- **Simulated Pricing:** Pricing adjustments are demonstration incentives and do not process live financial transactions.
-
-### Future Scope
-1. **OCPP Gateway Integration:** Connect with physical chargers via OCPP 2.0.1 / ISO 15118 protocol for live telemetry and automated power modulation.
-2. **Utility Demand Response:** Ingest OpenADR 2.0b / smart grid signals for automated transformer protection.
-3. **Enriched Forecasting:** Integrate live traffic APIs, weather feeds, and event calendars into the LightGBM pipeline.
-4. **Deadline-Aware MILP:** Formulate explicit time-indexed energy delivery constraints ensuring departure readiness.
-5. **Network Scaling:** Expand the optimisation engine from 5 stations to large-scale multi-CPO regional networks.
+These locations are only for the demonstration and don't correspond to real charging stations. Nothing in the algorithms is specific to Chennai.
 
 ---
 
-## 🎬 Presentation Demo Flow
+## Limitations and future work
 
-A complete presentation guide is available in [`demo/demo_script.md`](file:///c:/Users/advai/OneDrive/Documents/chargeflow-ai/demo/demo_script.md).
+**What this version doesn't do:**
 
-**Recommended Sequence:**
-1. **Normal State:** Review balanced initial baseline (green markers, low wait).
-2. **Simulate Peak:** Trigger 12-EV surge at ST01 (red alert, 84 min queue wait, ₹23.5/kWh price).
-3. **Demand Forecast:** Inspect LightGBM multi-horizon congestion prediction.
-4. **Run Optimisation:** Execute ChargeFlow AI (all 12 EVs start charging at stations with free chargers; no station over its grid limit).
-5. **Review Comparison:** Examine Before vs. After delta table.
-6. **Driver Portal:** Submit driver location to inspect transparent 5-factor scoring breakdown and incentive discounts.
+- All data is synthetic. There is no connection to real chargers, traffic, weather or the power grid.
+- The charging schedule covers a single moment and doesn't plan power over time, so departure times affect which station is recommended but aren't guaranteed by the schedule.
+- On this data, the forecasting model doesn't beat a simple average on typical error, and forecast congestion risk never rises above zero.
+- Travel time assumes a constant 25 km/h, and every car is assumed to have a 60 kWh battery.
+- Prices are illustrative; no payments are involved.
+
+**Where it could go next:**
+
+1. **Real chargers:** connect through OCPP 2.0.1 / ISO 15118 for live status and remote power control.
+2. **Grid signals:** respond to utility demand-response events (for example OpenADR 2.0b) to protect transformers.
+3. **Better forecasts:** train on real charging history and add traffic, weather and events, then check whether the model beats the simple baselines.
+4. **Planning over time:** schedule power over the coming hours so every car is charged by its departure time.
+5. **Larger networks:** scale from five stations to whole regions with several operators.
 
 ---
 
-## 📄 License
+## Presenting it
 
-This project is developed as an academic / hackathon proof of concept.
+[`demo/demo_script.md`](demo/demo_script.md) has a complete presentation script. In short:
+
+1. **Start in the normal scenario:** every station is green and waits are short.
+2. **Simulate peak demand:** Central Chennai turns red, its queue wait jumps to over an hour and its price rises.
+3. **Show the forecast chart:** sessions expected per station at 17:00 in the simulation, with the model's accuracy next to the baseline's.
+4. **Run the optimisation:** all twelve cars start charging at stations with free chargers, and no station exceeds its grid limit.
+5. **Walk through the comparison table:** include the trade-off that drivers travel further.
+6. **Open the driver portal:** enter a location and a departure time, and show the score breakdown, the timing estimate and any price discount.
+
+---
+
+## License
+
+This project was built as an academic / hackathon proof of concept.
