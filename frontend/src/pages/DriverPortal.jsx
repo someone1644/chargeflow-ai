@@ -87,7 +87,7 @@ export default function DriverPortal({ data }) {
                 </select>
               </div>
               <div>
-                <label className="flex items-center gap-1.5 text-xs text-gray-500 mb-1.5"><Clock size={12} /> Departure Time</label>
+                <label className="flex items-center gap-1.5 text-xs text-gray-500 mb-1.5"><Clock size={12} /> Departure Time <span className="text-gray-600">(optional)</span></label>
                 <input type="time" value={form.deadline} onChange={e => setForm(f => ({ ...f, deadline: e.target.value }))} className={inputClass} />
               </div>
             </div>

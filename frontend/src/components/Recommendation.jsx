@@ -1,4 +1,15 @@
-import { CheckCircle, Star } from 'lucide-react';
+import { CheckCircle, Star, Clock, AlertTriangle } from 'lucide-react';
+
+const hhmm = (iso) => (iso ? iso.slice(11, 16) : '');
+
+function DeadlineBadge({ timing }) {
+  if (timing?.meets_deadline === undefined) return null;
+  return timing.meets_deadline ? (
+    <span className="text-[10px] font-medium text-green-400 bg-green-500/10 px-1.5 py-0.5 rounded">On time</span>
+  ) : (
+    <span className="text-[10px] font-medium text-red-400 bg-red-500/10 px-1.5 py-0.5 rounded">Late {Math.abs(timing.slack_min)} min</span>
+  );
+}
 
 export default function Recommendation({ result }) {
   if (!result) return null;
@@ -8,6 +19,11 @@ export default function Recommendation({ result }) {
 
   return (
     <div className="space-y-4 animate-slide-up">
+      {result.deadline_note && (
+        <div className="flex items-center gap-2 text-sm text-red-300 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
+          <AlertTriangle size={14} /> {result.deadline_note}
+        </div>
+      )}
       {/* Recommended */}
       {rec && (
         <div className="rounded-xl border-2 border-green-500/30 p-5 relative overflow-hidden" style={{ background: 'linear-gradient(135deg, rgba(16,185,129,0.08) 0%, #111827 100%)' }}>
@@ -40,6 +56,18 @@ export default function Recommendation({ result }) {
               <p className="text-sm font-bold text-blue-400">{rec.final_score}</p>
             </div>
           </div>
+
+          {rec.timing && (
+            <div className="flex items-center gap-2 flex-wrap text-xs text-gray-400 mb-4">
+              <Clock size={12} />
+              <span>
+                Drive {Math.round(rec.timing.travel_min)} min + wait {Math.round(rec.timing.wait_min)} min + charge {Math.round(rec.timing.charge_min)} min
+                → ready at <span className="text-white font-mono">{hhmm(rec.timing.ready_at)}</span>
+                {result.deadline && <> (leave by {hhmm(result.deadline)})</>}
+              </span>
+              <DeadlineBadge timing={rec.timing} />
+            </div>
+          )}
 
           {/* Score breakdown */}
           <div className="bg-black/20 rounded-lg p-3">
@@ -81,6 +109,8 @@ export default function Recommendation({ result }) {
                     <span>{a.distance_km} km</span>
                     <span>₹{a.pricing?.final_price || 16}/kWh</span>
                     <span>{a.pricing?.estimated_wait_min || 0} min wait</span>
+                    {a.timing && <span>ready {hhmm(a.timing.ready_at)}</span>}
+                    <DeadlineBadge timing={a.timing} />
                   </div>
                 </div>
                 <div className="text-right">
