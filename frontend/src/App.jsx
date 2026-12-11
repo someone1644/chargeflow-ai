@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
-import { Zap, LayoutDashboard, User, Activity } from 'lucide-react';
+import { Zap, LayoutDashboard, User } from 'lucide-react';
 import { api } from './services/api';
 import Dashboard from './pages/Dashboard';
 import DriverPortal from './pages/DriverPortal';
@@ -26,7 +26,6 @@ function NavLink({ to, icon: Icon, label }) {
 function AppContent() {
   const [data, setData] = useState(null);
   const [metrics, setMetrics] = useState(null);
-  const [loading, setLoading] = useState(false);
   const [simLoading, setSimLoading] = useState('');
   const [error, setError] = useState(null);
 
@@ -84,8 +83,8 @@ function AppContent() {
             <NavLink to="/driver" icon={User} label="Driver Portal" />
           </nav>
           <div className="flex items-center gap-2">
-            <div className={`w-2 h-2 rounded-full ${error ? 'bg-red-500' : 'bg-green-500'}`} />
-            <span className="text-xs text-gray-500">{error ? 'Error' : 'Connected'}</span>
+            <div className={`w-2 h-2 rounded-full ${error ? 'bg-red-500' : data ? 'bg-green-500' : 'bg-gray-500'}`} />
+            <span className="text-xs text-gray-500">{error ? 'Error' : data ? 'Connected' : 'Connecting…'}</span>
           </div>
         </div>
       </header>

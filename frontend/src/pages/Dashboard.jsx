@@ -7,16 +7,26 @@ import DemandChart from '../components/DemandChart';
 import GridLoadChart from '../components/GridLoadChart';
 import QueuePanel from '../components/QueuePanel';
 
+// Full class names written out: Tailwind only generates classes it can find literally in the source
+const KPI_COLORS = {
+  blue: { hover: 'hover:border-blue-500/40', glow: 'bg-blue-500/5', tile: 'bg-blue-500/15', icon: 'text-blue-400' },
+  green: { hover: 'hover:border-green-500/40', glow: 'bg-green-500/5', tile: 'bg-green-500/15', icon: 'text-green-400' },
+  yellow: { hover: 'hover:border-yellow-500/40', glow: 'bg-yellow-500/5', tile: 'bg-yellow-500/15', icon: 'text-yellow-400' },
+  cyan: { hover: 'hover:border-cyan-500/40', glow: 'bg-cyan-500/5', tile: 'bg-cyan-500/15', icon: 'text-cyan-400' },
+  red: { hover: 'hover:border-red-500/40', glow: 'bg-red-500/5', tile: 'bg-red-500/15', icon: 'text-red-400' },
+};
+
 function KPICard({ icon: Icon, label, value, unit, color, glow }) {
+  const c = KPI_COLORS[color] || KPI_COLORS.blue;
   return (
     <div
-      className={`relative rounded-xl border border-[#2a3050] p-4 transition-all duration-300 hover:border-${color}-500/40 overflow-hidden`}
+      className={`relative rounded-xl border border-[#2a3050] p-4 transition-all duration-300 ${c.hover} overflow-hidden`}
       style={{ background: 'linear-gradient(135deg, #1a1f35 0%, #111827 100%)' }}
     >
-      {glow && <div className={`absolute inset-0 bg-${color}-500/5 rounded-xl`} />}
+      {glow && <div className={`absolute inset-0 ${c.glow} rounded-xl`} />}
       <div className="relative flex items-center gap-3">
-        <div className={`w-10 h-10 rounded-lg bg-${color}-500/15 flex items-center justify-center`}>
-          <Icon size={20} className={`text-${color}-400`} />
+        <div className={`w-10 h-10 rounded-lg ${c.tile} flex items-center justify-center`}>
+          <Icon size={20} className={c.icon} />
         </div>
         <div>
           <p className="text-xs text-gray-500 uppercase tracking-wider">{label}</p>
@@ -165,9 +175,10 @@ export default function Dashboard({ data, metrics, onSimulate, simLoading, onRef
       </div>
 
       {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <GridLoadChart stations={stations} />
         <QueuePanel stations={stations} />
+        <DemandChart stations={stations} modelMetrics={metrics.model_metrics} />
       </div>
 
       {/* Before vs After Comparison */}

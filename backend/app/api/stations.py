@@ -4,6 +4,7 @@ Stations API — GET /stations, GET /stations/{id}
 
 import os
 import sys
+import threading
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 sys.path.insert(0, PROJECT_ROOT)
@@ -17,17 +18,23 @@ router = APIRouter()
 
 # Shared simulation state (singleton)
 _state: SimulationState | None = None
+_state_lock = threading.Lock()
 
 
 def get_state() -> SimulationState:
+    """Create the shared state once. The lock stops concurrent first requests from
+    building it (and importing the model) at the same time, which can deadlock."""
     global _state
     if _state is None:
-        _state = SimulationState()
-        try:
-            from ml.predict import predict_all_stations
-            _state.predictions = predict_all_stations(_state.stations, _state.sim_time)
-        except Exception:
-            pass  # model not trained / unavailable: scoring treats future load as neutral
+        with _state_lock:
+            if _state is None:
+                state = SimulationState()
+                try:
+                    from ml.predict import predict_all_stations
+                    state.predictions = predict_all_stations(state.stations, state.sim_time)
+                except Exception:
+                    pass  # model not trained / unavailable: scoring treats future load as neutral
+                _state = state
     return _state
 
 

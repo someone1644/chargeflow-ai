@@ -26,8 +26,10 @@ export default function MapView({ stations }) {
       <div style={{ height: '420px' }}>
         <MapContainer center={CENTER} zoom={12} style={{ height: '100%', width: '100%' }} zoomControl={false}>
           <TileLayer
-            attribution='&copy; OpenStreetMap'
-            url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+            // OpenStreetMap tiles need no API key; a CSS filter (index.css) darkens them
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+            className="map-tiles-dark"
           />
           {stations.map((s) => {
             const color = STATUS_COLORS[s.status] || '#6b7280';
