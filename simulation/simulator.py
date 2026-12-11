@@ -17,8 +17,9 @@ SEED = 42
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 SCENARIOS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenarios")
 
-# Simulated clock for the peak scenario (evening rush)
-SIM_PEAK_TIME = datetime(2026, 8, 19, 17, 30, 0)
+# Simulated clock: forecasts use this, never the wall clock
+SIM_NORMAL_TIME = datetime(2026, 8, 19, 8, 0, 0)   # demo day morning (matches ev_requests.csv)
+SIM_PEAK_TIME = datetime(2026, 8, 19, 17, 30, 0)    # evening rush
 GRID_CONSTRAINT_LIMITS_KW = {"ST01": 400.0, "ST03": 280.0}  # derated from 500 / 350
 
 
@@ -77,6 +78,7 @@ class SimulationState:
         self.baseline_metrics: dict | None = None
         self.optimised_metrics: dict | None = None
         self.scenario = "normal"
+        self.sim_time = SIM_NORMAL_TIME
         self.congestion_alerts: list[str] = []
         self.is_peak = False
         self.is_optimised = False
@@ -111,6 +113,7 @@ class SimulationState:
         # Every scenario starts from the CSV snapshot so runs never stack on each other
         self.reset()
         self.is_peak = True
+        self.sim_time = SIM_PEAK_TIME
         rng = random.Random(SEED + 1)  # local RNG: same burst every time, global RNG untouched
 
         # Overload ST01
@@ -176,6 +179,7 @@ class SimulationState:
         """Serialize current state for API response."""
         return {
             "scenario": self.scenario,
+            "sim_time": self.sim_time.isoformat(),
             "is_peak": self.is_peak,
             "is_optimised": self.is_optimised,
             "stations": self.stations,

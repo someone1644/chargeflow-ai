@@ -17,6 +17,15 @@ from simulation.strategies import compare, compute_metrics, run_chargeflow
 router = APIRouter()
 
 
+def _refresh_predictions(state) -> None:
+    """Forecast every station at the simulation clock; leave them empty if the model is unavailable."""
+    try:
+        from ml.predict import predict_all_stations
+        state.predictions = predict_all_stations(state.stations, state.sim_time)
+    except Exception:
+        state.predictions = {}
+
+
 @router.post("/simulate/peak")
 def simulate_peak():
     from backend.app.api.stations import get_state
@@ -24,18 +33,14 @@ def simulate_peak():
     state = get_state()
     state.inject_peak_demand()
 
-    # Run predictions if model available
-    try:
-        from ml.predict import predict_all_stations
-        state.predictions = predict_all_stations(state.stations)
-    except Exception:
-        pass
+    _refresh_predictions(state)
 
     prices = calculate_all_prices(state.stations, state.predictions)
 
     return {
         "message": "Peak demand injected. 12 EVs burst near Central Chennai (ST01).",
         "scenario": state.scenario,
+        "sim_time": state.sim_time.isoformat(),
         "pending_evs": len(state.pending_evs),
         "congestion_alerts": state.congestion_alerts,
         "baseline_metrics": state.baseline_metrics,
@@ -52,17 +57,14 @@ def simulate_grid_constraint():
     state = get_state()
     state.inject_grid_constraint()
 
-    try:
-        from ml.predict import predict_all_stations
-        state.predictions = predict_all_stations(state.stations)
-    except Exception:
-        pass
+    _refresh_predictions(state)
 
     prices = calculate_all_prices(state.stations, state.predictions)
 
     return {
         "message": "Grid constraint active. Transformer limits reduced at ST01 and ST03.",
         "scenario": state.scenario,
+        "sim_time": state.sim_time.isoformat(),
         "pending_evs": len(state.pending_evs),
         "congestion_alerts": state.congestion_alerts,
         "baseline_metrics": state.baseline_metrics,
@@ -131,6 +133,7 @@ def simulate_reset():
 
     state = get_state()
     state.reset()
+    _refresh_predictions(state)
 
     return {
         "message": "Simulation reset to normal state.",

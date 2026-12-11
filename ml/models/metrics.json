@@ -1,14 +1,12 @@
 {
   "model_type": "LightGBM",
-  "n_features": 18,
+  "target": "sessions started per station per hour",
+  "n_features": 15,
   "feature_names": [
     "hour",
     "day_of_week",
     "is_weekend",
     "station_num",
-    "avg_energy",
-    "avg_power",
-    "avg_duration",
     "rolling_demand_3h",
     "rolling_demand_6h",
     "rolling_demand_12h",
@@ -22,29 +20,37 @@
     "dow_cos"
   ],
   "cv_folds": 3,
-  "mae": 0.3038,
-  "rmse": 0.4283,
-  "training_samples": 3460,
-  "mean_demand": 2.31,
-  "std_demand": 1.39,
+  "mae": 0.3398,
+  "rmse": 0.4491,
+  "baselines": {
+    "seasonal_profile": {
+      "mae": 0.2966,
+      "rmse": 0.4865
+    },
+    "lag_24h": {
+      "mae": 0.4851,
+      "rmse": 0.8545
+    }
+  },
+  "beats_seasonal_baseline": false,
+  "training_samples": 3480,
+  "mean_demand": 2.22,
+  "std_demand": 1.43,
   "feature_importances": {
-    "avg_duration": 650.0,
-    "avg_energy": 640.0,
-    "rolling_demand_12h": 582.0,
-    "day_of_week": 470.0,
-    "station_num": 468.0,
-    "hour_cos": 375.0,
-    "hour": 363.0,
-    "demand_lag_1h": 358.0,
-    "avg_power": 353.0,
-    "rolling_demand_6h": 326.0,
-    "demand_lag_24h": 314.0,
-    "rolling_demand_3h": 222.0,
-    "dow_sin": 191.0,
-    "hour_sin": 172.0,
-    "is_morning_peak": 86.0,
-    "is_evening_peak": 80.0,
-    "dow_cos": 48.0,
+    "rolling_demand_12h": 1000.0,
+    "day_of_week": 721.0,
+    "rolling_demand_6h": 565.0,
+    "demand_lag_24h": 561.0,
+    "station_num": 538.0,
+    "hour": 435.0,
+    "rolling_demand_3h": 411.0,
+    "demand_lag_1h": 382.0,
+    "hour_cos": 379.0,
+    "dow_sin": 270.0,
+    "hour_sin": 233.0,
+    "dow_cos": 125.0,
+    "is_evening_peak": 114.0,
+    "is_morning_peak": 82.0,
     "is_weekend": 0.0
   }
 }

@@ -3,7 +3,7 @@ Regression tests for the scheduler, the shared benchmark metrics and scenario re
 
 Run from the project root:  python -m unittest discover -s tests -v
 (pytest also collects these.) They need PuLP but not numpy / LightGBM:
-the forecasting model is stubbed out so the tests run anywhere.
+benchmarks run without forecasts, and the API falls back to none if the model can't load.
 """
 
 import os
@@ -12,7 +12,6 @@ import unittest
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, PROJECT_ROOT)
-sys.modules.setdefault("ml.predict", None)  # no forecasts: keeps tests independent of numpy
 
 from backend.app.core import optimizer
 from backend.app.core.optimizer import schedule_charging

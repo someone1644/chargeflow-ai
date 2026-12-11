@@ -23,6 +23,11 @@ def get_state() -> SimulationState:
     global _state
     if _state is None:
         _state = SimulationState()
+        try:
+            from ml.predict import predict_all_stations
+            _state.predictions = predict_all_stations(_state.stations, _state.sim_time)
+        except Exception:
+            pass  # model not trained / unavailable: scoring treats future load as neutral
     return _state
 
 

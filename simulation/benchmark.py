@@ -30,7 +30,7 @@ def run_full_benchmark(scenario: str = "peak", use_predictions: bool = True, ver
     if use_predictions:
         try:
             from ml.predict import predict_all_stations
-            state.predictions = predict_all_stations(state.stations)
+            state.predictions = predict_all_stations(state.stations, state.sim_time)
         except Exception as e:
             if verbose:
                 print(f"Prediction notice (running without forecasts): {e}")
